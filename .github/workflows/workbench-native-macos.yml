@@ -14,7 +14,7 @@ jobs:
     env:
       CLI_VERSION: 0.171.0-alpha.13.2
       CODEX_SOURCE: ad9d659a8491fc5169a00dcf7b7e6ca8a87adf69
-      PATCH_SHA256: 79b71956ca73289c2dad05be3232833ae61ba178bc7de54ec44713c7e8313de0
+      PATCH_SHA256: 89f5f8ba461c6b6747beb9e22ec7ff64636b4df07072166fea074c7e209af692
       TARGET: x86_64-apple-darwin
       CARGO_INCREMENTAL: '0'
       # Match the pinned upstream macOS release workflow for native submodules.

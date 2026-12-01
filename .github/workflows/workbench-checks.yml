@@ -31,6 +31,10 @@ jobs:
           tar -xzf "$audit_dir/gitleaks.tar.gz" -C "$audit_dir" gitleaks
           "$audit_dir/gitleaks" git --redact=100 --no-banner --ignore-gitleaks-allow --log-opts="--all --full-history" --report-path="$audit_dir/history.json" >"$audit_dir/history.log" 2>&1 || { echo "Secret scan blocked publication; inspect locally with redaction enabled."; exit 1; }
           "$audit_dir/gitleaks" dir . --redact=100 --no-banner --ignore-gitleaks-allow --max-archive-depth=3 --max-decode-depth=5 --report-path="$audit_dir/tree.json" >"$audit_dir/tree.log" 2>&1 || { echo "Working tree secret scan blocked publication; inspect locally with redaction enabled."; exit 1; }
+      - name: Desktop account and browser acceptance checks
+        env:
+          PYTHONPATH: src:tests
+        run: python -m unittest tests.test_native_compatibility
       - name: Backend contracts
         env:
           PYTHONPATH: src:tests

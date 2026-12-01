@@ -79,6 +79,26 @@ python3 -m venv .venv
 
 验收后桌面继续使用官方 CLI。验证其他版本时，应分别记录工作台保存的账户、每轮请求前后官方会话报告的账户，以及浏览器实际读回的页面。工作台上出现默认标记或聊天正常回复，都不足以确认另一订阅已经生效。
 
+#### 验证同一聊天内的下一次请求
+
+在桌面主账户为 A 时从原聊天发起一轮需要工具的请求。在工具返回前将工作台默认账户切到 B，记录下一次向模型发送工具结果时实际使用的订阅。已经发出的请求及其网络重试应继续使用 A。下一次逻辑请求应使用 B，同时保留线程和本轮上下文。保持 B 选中，再从同一桌面聊天打开内置浏览器，核对返回的页面标题和正文。
+
+验收脚本接受经核对的现场记录。运行 `python validate_native_compatibility.py --desktop-only --native-acceptance receipt.json --report report.json` 可只读核对当前桌面制品。比较某个候选 CLI 时用 `--candidate PATH` 指定实际文件。此模式仅计算摘要和读取回执。要同时检查协议兼容性，使用 `--baseline BASELINE.json` 代替 `--desktop-only`。现场记录中的桌面资源、内置 CLI 与候选 CLI 均须匹配。退出码 2 表示验收尚未全部通过，报告分别列出实测失败项与缺少证据的项。
+
+现场回执的 `same_turn_request_trace` 采用下面的格式。账户、线程、请求和工具调用均使用本次验收内一致的别名。账户取自能确认实际请求身份的记录，切换时间和所选账户取自工作台。只记录一个工具往返，`after` 是携带对应工具结果的首个逻辑请求。重试沿用原逻辑请求标识。请将原始记录留在本地，仅向检查器提供脱敏字段。
+
+```json
+{
+  "same_turn_request_trace": {
+    "before": {"thread": "chat", "turn": "turn1", "request": "r1", "account": "A", "tool_call_id": "tool1"},
+    "selected_before_next_request": "B",
+    "after": {"thread": "chat", "turn": "turn1", "request": "r2", "account": "B", "tool_result_for": "tool1", "completed": true}
+  }
+}
+```
+
+这段样例仅展示回执中的一项。完整回执还包含 `artifacts` 下的 `desktop_sha256`、`cli_sha256`、`candidate_sha256`，以及 `cases` 下其余已执行的检查。该工具往返由两条记录关联得出结果。另一轮对话、另一项工具或单独勾选通过均不足以证明本次请求换号。内置浏览器读页和在途请求保持原账户也须各自验收。
+
 ### 后台快照与账户资料
 
 后台进程按 `refresh-schedule.json` 采集账户、其他账户和模型服务公开列表；知识读取走独立只读 API，不进入页面快照调度。页面仅查询本机快照，手动刷新只加入后台队列。

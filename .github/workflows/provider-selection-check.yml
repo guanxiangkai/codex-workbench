@@ -1,0 +1,46 @@
+name: Official CLI provider selection
+on:
+  push:
+    branches: [ci/verify-provider-selection-20261201]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the pinned upstream release
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset=codex-x86_64-unknown-linux-musl
+          folder="$RUNNER_TEMP/provider-check"
+          mkdir "$folder"
+          cd "$folder"
+          curl -fsSL --retry 2 --max-time 90 -o release.tgz "https://github.com/openai/codex/releases/download/rust-v0.171.0-alpha.13.2/$asset.tar.gz"
+          echo '0d03a09fab9e6d44ae59b9030a02925f5c7d9c8a121dd6003c11217f87a48811  release.tgz' | sha256sum -c -
+          tar -xzf release.tgz
+          binary=$(find "$folder" -type f \( -name "$asset" -o -name codex \) -executable | head -1)
+          "$binary" --version | grep -Fx 'codex-cli 0.171.0-alpha.13.2'
+          echo "VERIFY_CLI=$binary" >> "$GITHUB_ENV"
+      - name: Observe actual recipients with loopback networking only
+        id: samples
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2" "$3"' -- "$PWD/tests/check_provider_selection.py" "$VERIFY_CLI" "$GITHUB_OUTPUT"
+      - name: Existing thread retained A after changing the default
+        if: steps.samples.outputs.existing_after_default == 'sample_a'
+        run: echo 'The already-open thread continued to contact A.'
+      - name: Existing thread selected B after changing the default
+        if: steps.samples.outputs.existing_after_default == 'sample_b'
+        run: echo 'The already-open thread contacted B.'
+      - name: Attached thread retained A after explicit resume
+        if: steps.samples.outputs.existing_after_resume == 'sample_a'
+        run: echo 'The attached thread continued to contact A.'
+      - name: Attached thread selected B after explicit resume
+        if: steps.samples.outputs.existing_after_resume == 'sample_b'
+        run: echo 'The attached thread contacted B.'

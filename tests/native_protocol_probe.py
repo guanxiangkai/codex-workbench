@@ -91,7 +91,7 @@ class LocalModel:
 class ProbeRpc:
     """真实 stdio 协议客户端，支持响应与通知分流，拒绝所有工具请求。"""
 
-    async def start(self, cli: Path, home: Path, database: Path, model: LocalModel, *, provider: str = 'probe', api_key: str | None = None):
+    async def start(self, cli: Path, home: Path, database: Path, model: LocalModel, *, provider: str = 'probe', api_key: str | None = None, use_config_default: bool = False):
         # 使用白名单环境和临时 HOME；不能继承当前桌面的认证、MCP 或代理环境。
         env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'SYSTEMROOT') if key in os.environ}
         env.update(HOME=str(home), CODEX_HOME=str(home))
@@ -101,6 +101,8 @@ class ProbeRpc:
                     f'model_providers.{provider}.wire_api': 'responses',
                     f'model_providers.{provider}.requires_openai_auth': False,
                     'check_for_update_on_startup': False, 'analytics.enabled': False, 'features.apps': False}
+        if use_config_default:
+            del settings['model_provider']
         if provider == 'openai':
             settings = {key: value for key, value in settings.items() if not key.startswith('model_providers.')}
             settings.update(openai_base_url=model.url)

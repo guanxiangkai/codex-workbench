@@ -24,6 +24,7 @@ class LocalModel:
         self.calls = 0
         self.saw_previous = False
         self.saw_auth = False
+        self.test_revision = None
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,6 +38,7 @@ class LocalModel:
                     return
                 body = self.rfile.read(size)
                 model.calls += 1
+                model.test_revision = self.headers.get('X-Test-Revision')
                 failure = model.failures.pop(0) if model.failures else None
                 if failure == "reset":
                     self.close_connection = True

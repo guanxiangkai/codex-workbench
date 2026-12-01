@@ -44,3 +44,9 @@ jobs:
       - name: Attached thread selected B after explicit resume
         if: steps.samples.outputs.existing_after_resume == 'sample_b'
         run: echo 'The attached thread contacted B.'
+      - name: Active thread kept its original request headers after hot reload
+        if: steps.samples.outputs.live_header_after_reload == 'absent'
+        run: echo 'Only the new thread sent the test marker.'
+      - name: Active thread picked up the new test header after hot reload
+        if: steps.samples.outputs.live_header_after_reload == 'two'
+        run: echo 'The loaded thread and the new thread sent the test marker.'

@@ -51,11 +51,23 @@ async def check(cli):
                                                           'excludeTurns': True})
             assert resumed['thread']['id'] == original
             after_resume = await receiver(original)
-            fresh = await receiver(await new_thread())
+            fresh_id = await new_thread()
+            fresh = await receiver(fresh_id)
             assert initial == 'sample_a' and fresh == 'sample_b', 'Positive controls failed'
+            same_model = providers['sample_b']
+            assert same_model.test_revision is None
+            await client.call('config/batchWrite', {'reloadUserConfig': True, 'edits': [{
+                'keyPath': 'model_providers.sample_b.http_headers',
+                'mergeStrategy': 'replace', 'value': {'X-Test-Revision': 'two'},
+            }]})
+            assert await receiver(fresh_id) == 'sample_b'
+            live_header = same_model.test_revision
+            assert await receiver(await new_thread()) == 'sample_b'
+            assert same_model.test_revision == 'two', 'New-thread header positive control failed'
             assert not any(model.saw_auth for model in providers.values())
             result = dict(initial=initial, existing_after_default=existing,
-                          existing_after_resume=after_resume, new_after_default=fresh)
+                          existing_after_resume=after_resume, new_after_default=fresh,
+                          live_header_after_reload=live_header or 'absent', new_header_after_reload='two')
             print(json.dumps(result), flush=True)
             if len(sys.argv) > 2:
                 with Path(sys.argv[2]).open('a') as output:

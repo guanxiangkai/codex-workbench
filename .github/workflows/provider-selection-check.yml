@@ -62,3 +62,15 @@ jobs:
       - name: Same chat kept A after the official login changed
         if: steps.identity.outputs.same_chat == 'A'
         run: echo 'Only the new thread used the newly selected synthetic credential.'
+      - name: Update the shared test login from a separate client
+        id: separate
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2" "$3" --separate-client' -- "$PWD/tests/check_official_auth_selection.py" "$VERIFY_CLI" "$GITHUB_OUTPUT"
+      - name: Existing process kept A after separate client logged in as B
+        if: steps.separate.outputs.separate_process_chat == 'A'
+        run: echo 'The completed login on the updater did not switch the next request in the existing process.'
+      - name: Existing process sent B after separate client logged in as B
+        if: steps.separate.outputs.separate_process_chat == 'B'
+        run: echo 'The next request in the existing process used B.'

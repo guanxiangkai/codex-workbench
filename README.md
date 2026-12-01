@@ -93,7 +93,7 @@ python3 -m venv .venv
 
 #### 验证同一聊天内的下一次请求
 
-在桌面主账户为 A 时从原聊天发起一轮需要工具的请求。在工具返回前将工作台默认账户切到 B，记录下一次向模型发送工具结果时实际使用的订阅。已经发出的请求及其网络重试应继续使用 A。下一次逻辑请求应使用 B，同时保留线程和本轮上下文。保持 B 选中，再从同一桌面聊天打开内置浏览器，核对返回的页面标题和正文。
+从桌面正常新建聊天，桌面登录 A。在工具执行期间把工作台默认账户从 A 切到 B。切换前已经发出的那次调用归 A，切换后每次重新发送都应使用 B，包括工具结果触发的下一次调用、HTTP 503 自动重试和断流重发。验收时在同一线程、同一轮中记录请求和工具结果，核对桌面仍显示 A，并从这条聊天用内置浏览器读出页面正文。随后正常新建另一条聊天，检查默认配置是否自动生效。
 
 验收脚本接受经核对的现场记录。运行 `python validate_native_compatibility.py --desktop-only --native-acceptance receipt.json --report report.json` 可只读核对当前桌面制品。比较某个候选 CLI 时用 `--candidate PATH` 指定实际文件。此模式仅计算摘要和读取回执。要同时检查协议兼容性，使用 `--baseline BASELINE.json` 代替 `--desktop-only`。现场记录中的桌面资源、内置 CLI 与候选 CLI 均须匹配。退出码 2 表示验收尚未全部通过，报告分别列出实测失败项与缺少证据的项。
 
@@ -104,7 +104,8 @@ python3 -m venv .venv
   "same_turn_request_trace": {
     "before": {"thread": "chat", "turn": "turn1", "request": "r1", "account": "A", "tool_call_id": "tool1"},
     "selected_before_next_request": "B",
-    "after": {"thread": "chat", "turn": "turn1", "request": "r2", "account": "B", "tool_result_for": "tool1", "completed": true}
+    "after": {"thread": "chat", "turn": "turn1", "request": "r2", "account": "B", "tool_result_for": "tool1", "completed": true},
+    "http503_retry": {"thread": "chat", "turn": "turn1", "request": "r2", "failed_attempt": 1, "http_status": 503, "attempt": 2, "selected_before_retry": "B", "account": "B"}
   }
 }
 ```
@@ -112,6 +113,8 @@ python3 -m venv .venv
 这段样例仅展示回执中的一项。完整回执还包含 `artifacts` 下的 `desktop_sha256`、`cli_sha256`、`candidate_sha256`，以及 `cases` 下其余已执行的检查。该工具往返由两条记录关联得出结果。另一轮对话、另一项工具或单独勾选通过均不足以证明本次请求换号。内置浏览器读页和在途请求保持原账户也须各自验收。
 
 #### 流中断后重试用了哪个账户
+
+12 月 2 日，在官方 CLI `0.171.0-alpha.13.2` 的隔离 Linux 接收端实验中，将自定义测试提供方的 `request_max_retries` 设为 `0`、`stream_max_retries` 设为 `2`、`supports_websockets` 设为 `false`，凭据命令的 `refresh_interval_ms` 设为 `1`。收到 A 的首次请求后切换选择并返回 503，接收端看到了 B 的自动重试。另一组在工具执行期间切到 B，随后工具结果请求和其 503 重试均使用 B。断流重发也使用 B。三个场景都在各自的一条聊天、一轮内完成。这些设置只用于已配置凭据命令的测试提供方。正式桌面的新聊天、真实订阅归属、桌面登录和浏览器还需要联合验收。[官方 CLI 接收端验证](https://github.com/guanxiangkai/codex-workbench/actions/runs/46694792753/job/142811695142)
 
 2026 年 12 月 1 日，在远端 Linux 隔离环境用官方发布的 CLI `0.171.0-alpha.13.2` 做了对照。每组只提交一轮用户消息，使用一个固定的回环模型端点，运行两次只返回固定文本的工具。A、B 是接收端从 HTTP 请求识别的测试凭据别名。故障组在接收端收到第一次 A 后将选择改为 B，再返回错误；第二个工具返回前改回 A。
 

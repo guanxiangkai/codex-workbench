@@ -30,7 +30,8 @@ FIELDS = {
 METHODS = {'initialize', 'thread/start', 'turn/start', 'thread/resume', 'thread/read',
            'thread/list', 'thread/archive', 'project/create', 'project/list'}
 NEXT_REQUEST_CASE = 'same_turn_next_request_default_change'
-ACCOUNT_CASES = {'same_thread_default_change', 'inflight_keeps_account', NEXT_REQUEST_CASE}
+RETRY_CASE = 'http503_retry_uses_selected_account'
+ACCOUNT_CASES = {'same_thread_default_change', 'inflight_keeps_account', NEXT_REQUEST_CASE, RETRY_CASE}
 BROWSER_CASE = 'desktop_browser_page_read'
 NATIVE_CASES = {'new_task_default', 'prewarm_default_change', 'existing_thread_owner',
                 'tool_callback_routing', 'inactive_archive', 'restart_resume', 'primary_identity_unchanged',
@@ -124,6 +125,27 @@ def next_request_account(trace: dict | None) -> bool | None:
     return after['completed'] and after['account'] == selected
 
 
+def retry_account(trace: dict | None) -> bool | None:
+    """Check the next wire attempt for the tool-result request that received a 503."""
+    if next_request_account(trace) is None:
+        return None
+    after = trace['after']
+    retry = trace.get('http503_retry')
+    if not isinstance(retry, dict) or any(retry.get(key) != after[key] for key in ('thread', 'turn', 'request')):
+        return None
+    failed_attempt, next_attempt = retry.get('failed_attempt'), retry.get('attempt')
+    if (type(retry.get('http_status')) is not int or retry['http_status'] != 503
+            or type(failed_attempt) is not int or type(next_attempt) is not int
+            or failed_attempt < 1 or next_attempt != failed_attempt + 1):
+        return None
+    if retry.get('selected_before_retry') != trace['selected_before_next_request']:
+        return None
+    account = retry.get('account')
+    if not isinstance(account, str) or not account.strip():
+        return None
+    return account == retry['selected_before_retry']
+
+
 def desktop_acceptance(native: dict | None, artifacts: dict | None) -> dict:
     """只采纳这组桌面、内置 CLI、待验执行器的现场结果；未知与实测失败分别报告。"""
     expected = (native or {}).get('artifacts')
@@ -135,6 +157,8 @@ def desktop_acceptance(native: dict | None, artifacts: dict | None) -> dict:
     results = dict(cases) if matched and isinstance(cases, dict) else {}
     if matched and results.get(NEXT_REQUEST_CASE) is not False:
         results[NEXT_REQUEST_CASE] = next_request_account(native.get('same_turn_request_trace'))
+    if matched and results.get(RETRY_CASE) is not False:
+        results[RETRY_CASE] = retry_account(native.get('same_turn_request_trace'))
     failed = sorted(case for case in NATIVE_CASES if results.get(case) is False)
     missing = sorted(case for case in NATIVE_CASES if type(results.get(case)) is not bool)
     return {'artifacts_matched': matched, 'failed_cases': failed, 'unverified_cases': missing,

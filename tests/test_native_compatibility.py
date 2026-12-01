@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from codex_workbench.native_compatibility import NATIVE_CASES, PROTOCOL_CASES, evaluate_upgrade, protocol_contract
-from codex_workbench.native_compatibility import NEXT_REQUEST_CASE, _shape, desktop_acceptance, file_digest
+from codex_workbench.native_compatibility import NEXT_REQUEST_CASE, RETRY_CASE, _shape, desktop_acceptance, file_digest
 
 
 class NativeCompatibilityTests(unittest.TestCase):
@@ -26,8 +26,27 @@ class NativeCompatibilityTests(unittest.TestCase):
                 'selected_before_next_request': 'B',
                 'after': {'thread': 'chat', 'turn': 'turn1', 'request': 'r2',
                           'account': 'B', 'tool_result_for': 'tool1', 'completed': True},
+                'http503_retry': {'thread': 'chat', 'turn': 'turn1', 'request': 'r2',
+                                  'http_status': 503, 'failed_attempt': 1, 'attempt': 2,
+                                  'selected_before_retry': 'B', 'account': 'B'},
             },
         }
+
+    def test_503_retry_must_match_request_attempt_and_observed_selection(self):
+        for change, expected in [({'account': 'A'}, False), ({'thread': 'other'}, None),
+                                 ({'request': 'r1'}, None), ({'attempt': 1}, None),
+                                 ({'http_status': 429}, None), ({'selected_before_retry': 'A'}, None)]:
+            with self.subTest(change=change):
+                receipt = self.reviewed_receipt()
+                receipt['same_turn_request_trace']['http503_retry'].update(change)
+                result = desktop_acceptance(receipt, self.artifacts)
+                self.assertIs(result['account_cases'][RETRY_CASE], expected)
+                self.assertFalse(result['native_acceptance_passed'])
+
+    def test_existing_receipt_without_503_observation_is_unverified(self):
+        receipt = self.reviewed_receipt()
+        del receipt['same_turn_request_trace']['http503_retry']
+        self.assertIn(RETRY_CASE, desktop_acceptance(receipt, self.artifacts)['unverified_cases'])
 
     def test_failed_browser_with_working_accounts_and_replaced_candidate(self):
         checks = {case: True for case in PROTOCOL_CASES}

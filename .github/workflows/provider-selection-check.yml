@@ -50,3 +50,15 @@ jobs:
       - name: Active thread picked up the new test header after hot reload
         if: steps.samples.outputs.live_header_after_reload == 'two'
         run: echo 'The loaded thread and the new thread sent the test marker.'
+      - name: Change only the synthetic API-key login between completed turns
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2" "$3"' -- "$PWD/tests/check_official_auth_selection.py" "$VERIFY_CLI" "$GITHUB_OUTPUT"
+      - name: Same chat sent B after the official login changed
+        if: steps.identity.outputs.same_chat == 'B'
+        run: echo 'The next request on the existing thread used the newly selected synthetic credential.'
+      - name: Same chat kept A after the official login changed
+        if: steps.identity.outputs.same_chat == 'A'
+        run: echo 'Only the new thread used the newly selected synthetic credential.'

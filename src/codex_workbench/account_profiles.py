@@ -1,7 +1,8 @@
 """首次官网采集的本机账户公开资料；严格绑定账户，不保存登录材料。"""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -35,6 +36,29 @@ def profile_identity(view, account):
     if view == 'other_accounts' and all(account.get(key) for key in ('provider_id', 'id', 'usage_credential_id')):
         return ['provider', account['provider_id'], account['id'], account['usage_credential_id']]
     return None
+
+
+def _codex_subscription(account, identity, subscriptions):
+    """Read the date already stored for this account's subscription binding."""
+    account_id = account.get('id')
+    if (not account_id or identity is None or account.get('login_status') not in ('ready', 'unavailable')
+            or str(account.get('plan', '')).strip().casefold() == 'free'):
+        return None
+    if account_id != 'current':
+        identity = ['codex', account_id, account['email'].casefold()]
+    binding = ['accounts', account_id, identity, account.get('vault_id')]
+    key = hashlib.sha256(json.dumps(binding, ensure_ascii=False).encode('utf-8')).hexdigest()
+    stored = subscriptions.get(key)
+    if not isinstance(stored, dict) or stored.get('kind') not in ('expires', 'renews'):
+        return None
+    day = stored.get('date')
+    if not isinstance(day, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day):
+        return None
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return None
+    return {'kind': stored['kind'], 'date': day}
 
 
 def _valid_name(value):
@@ -173,7 +197,7 @@ def _import_profile(path, view, account, *, display_name=None, avatar_data_uri=N
         if key not in profile and key not in missing and key in previous:
             profile[key] = previous[key]
     profiles.append(profile)
-    payload = json.dumps({'version': 1, 'profiles': profiles}, ensure_ascii=False).encode('utf-8')
+    payload = json.dumps({**document, 'profiles': profiles}, ensure_ascii=False).encode('utf-8')
     if len(payload) > MAX_PROFILE_BYTES:
         raise ValueError('账户资料超过存储上限，请缩小头像后重试')
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -204,11 +228,16 @@ def apply_profiles(value, view, path):
             return clean
     except (OSError, ValueError):
         return clean
+    subscriptions = document.get('subscriptions')
     accounts = []
     for account in value.get('accounts', []):
         item = dict(account)
         identity = profile_identity(view, item)
         item.pop('_verified_subject_binding', None)
+        if view == 'accounts' and isinstance(subscriptions, dict):
+            subscription = _codex_subscription(account, identity, subscriptions)
+            if subscription:
+                item['subscription'] = subscription
         for profile in document['profiles']:
             if (not isinstance(profile, dict) or identity is None or profile.get('view') != view
                     or profile.get('identity') != identity or profile.get('source') != 'official_page'):

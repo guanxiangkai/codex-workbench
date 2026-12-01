@@ -1,6 +1,7 @@
 import json
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,35 @@ class ProfileTests(unittest.TestCase):
     def test_missing_file_keeps_existing(self):
         value = {'accounts': [{'display_name': 'Existing'}]}
         self.assertEqual(apply_profiles(value, 'accounts', Path('/nonexistent/profile')), value)
+
+    def test_codex_subscription_reads_only_the_bound_paid_account(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'profiles.json'
+            account = {
+                'id': 'current', 'email': 'member@example.invalid', 'login_status': 'ready',
+                'plan': 'pro', '_verified_subject_binding': SUBJECT_A,
+            }
+            identity = ['codex', 'current', account['email'], SUBJECT_A]
+            key = hashlib.sha256(json.dumps(['accounts', 'current', identity, None]).encode()).hexdigest()
+            stored = {'kind': 'expires', 'date': '2030-01-31', 'source': 'estimated'}
+            document = {'version': 1, 'profiles': [], 'subscriptions': {key: stored}}
+            path.write_text(json.dumps(document))
+
+            import_profile(path, 'accounts', account, display_name='Member')
+            self.assertEqual(document['subscriptions'], json.loads(path.read_text())['subscriptions'])
+            first, free, different, unverified = apply_profiles({'accounts': [
+                account, {**account, 'plan': 'Free'},
+                {**account, '_verified_subject_binding': SUBJECT_B},
+                {**account, 'login_status': 'identity_mismatch'},
+            ]}, 'accounts', path)['accounts']
+            self.assertEqual(first['subscription'], {'kind': 'expires', 'date': '2030-01-31'})
+            self.assertNotIn('_verified_subject_binding', first)
+            for item in (free, different, unverified):
+                self.assertNotIn('subscription', item)
+
+            stored['date'] = '2030-02-31'
+            path.write_text(json.dumps(document))
+            self.assertNotIn('subscription', apply_profiles({'accounts': [account]}, 'accounts', path)['accounts'][0])
 
     def test_import_requires_bound_identity_and_keeps_avatar_local(self):
         with tempfile.TemporaryDirectory() as directory:

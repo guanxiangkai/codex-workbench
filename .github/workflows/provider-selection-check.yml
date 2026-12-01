@@ -74,3 +74,8 @@ jobs:
       - name: Existing process sent B after separate client logged in as B
         if: steps.separate.outputs.separate_process_chat == 'B'
         run: echo 'The next request in the existing process used B.'
+      - name: Read the selected test identity through official custom-provider authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2"' -- "$PWD/tests/check_model_credential_helper.py" "$VERIFY_CLI"

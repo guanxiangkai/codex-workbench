@@ -18,7 +18,7 @@ from pathlib import Path
 class LocalModel:
     """只返回合成文本，保存调用次数及上下文标记，绝不保存请求正文。"""
 
-    def __init__(self, label: str, failures=()):
+    def __init__(self, label: str, failures=(), *, on_request=None):
         self.failures = list(failures)
         self.label = label
         self.calls = 0
@@ -44,6 +44,8 @@ class LocalModel:
                     'Bearer integration-fixture-one': 'A',
                     'Bearer integration-fixture-two': 'B',
                 }.get(self.headers.get('Authorization'))
+                if on_request is not None:
+                    on_request(model.sample_identity)
                 failure = model.failures.pop(0) if model.failures else None
                 if failure == "reset":
                     self.close_connection = True

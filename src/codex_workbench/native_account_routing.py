@@ -232,27 +232,6 @@ def _verified_installation(data_dir: Path) -> tuple[Path, Path, Path, dict]:
     return root, db, exe, manifest
 
 
-def launch_verified_runtime(data_dir: Path, args: list[str]) -> None:
-    """入口由桌面启动。桌面升级或运行时损坏时，停止启动而不改用内置 CLI。"""
-    root, db, exe, manifest = _verified_installation(data_dir)
-    if not exe.is_relative_to(root) or not os.access(exe, os.X_OK):
-        raise ValueError("invalid_runtime_executable")
-    if manifest.get("bundle") != _bundle_fingerprint(_DESKTOP_CLI_BUNDLE):
-        raise ValueError("native_runtime_bundle_mismatch")
-    env = os.environ.copy()
-    if env.get("CODEX_WORKBENCH_EXPLICIT_ACCOUNT") == "1":
-        # Account-specific callers have already selected the official account home.
-        env.pop("CODEX_WORKBENCH_ACCOUNT_DB", None)
-        env.pop("CODEX_WORKBENCH_RUNTIME_RECEIPTS", None)
-    else:
-        receipts = _local_path(root / "receipts", directory=True)
-        if stat.S_IMODE(receipts.stat().st_mode) != 0o700:
-            raise ValueError("invalid_runtime_receipt_directory")
-        env["CODEX_WORKBENCH_ACCOUNT_DB"] = str(db)
-        env["CODEX_WORKBENCH_RUNTIME_RECEIPTS"] = str(receipts)
-    os.execve(exe, [str(exe), *args], env)
-
-
 def default_routing_status(data_dir: Path, config_path: Path | None = None) -> dict:
     """核对已加载的桌面适配器；偏好写入成功不等于接入已生效。"""
     result = {"routing_ready": False, "routing_reason": "native_runtime_unavailable",
@@ -284,16 +263,3 @@ def default_routing_status(data_dir: Path, config_path: Path | None = None) -> d
         return {**result, "routing_ready": ready, "routing_reason": reason}
     except (OSError, ValueError, TypeError, KeyError):
         return result
-
-
-if __name__ == "__main__":
-    import sys
-
-    try:
-        if len(sys.argv) < 2:
-            raise ValueError("missing_runtime_directory")
-        launch_verified_runtime(Path(sys.argv[1]), sys.argv[2:])
-    except (OSError, ValueError, TypeError, KeyError):
-        print("Codex 工作台运行时尚未通过当前桌面版本的校验。模型请求已暂停。",
-              file=sys.stderr)
-        sys.exit(os.EX_CONFIG)

@@ -2,6 +2,8 @@
 
 为 Codex 提供统一的本机工作台：浏览和切换账户，查看其他账户与模型服务。
 
+在 macOS 上，工作台优先调用桌面应用附带的 Codex CLI。工作台的发布流程只验证工作台自身，仓库不编译或分发 Codex CLI。
+
 ![其他账户界面参考](design/current/other-accounts.png)
 
 ## 功能

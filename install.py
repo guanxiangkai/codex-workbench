@@ -16,6 +16,8 @@ import tomllib
 import shutil
 from pathlib import Path
 
+from src.codex_workbench.codex_cli import bundled_cli
+
 try:
     import fcntl
 except ImportError:
@@ -213,12 +215,9 @@ def _codex_executable() -> str:
     configured = os.environ.get("WORKBENCH_CODEX_PATH")
     if configured:
         return configured
-    for candidate in (
-        Path("/Applications/Codex.app/Contents/Resources/codex"),
-        Path("/Applications/ChatGPT.app/Contents/Resources/codex"),
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+    candidate = bundled_cli()
+    if candidate:
+        return str(candidate)
     found = shutil.which("codex")
     if found:
         return found

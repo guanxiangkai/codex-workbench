@@ -8,7 +8,7 @@ import tempfile
 import time
 from unittest import TestCase, mock
 
-from codex_workbench.native_account_routing import default_routing_status, launch_verified_runtime
+from codex_workbench.native_account_routing import default_routing_status
 
 
 def _fixture_tree_hash(root):
@@ -245,48 +245,6 @@ class RoutingTests(TestCase):
         self.save_receipt()
         self.assertEqual(default_routing_status(self.root)['routing_reason'], 'native_runtime_receipt_unready')
         self.ps.assert_not_called()
-
-    def test_launcher_never_executes_an_unverified_desktop_build(self):
-        bundle, wanted = self.upgrade_fixture('ready')
-        executable = self.runtime / 'codex-fixture'
-        self.exe.rename(executable)
-        executable.chmod(0o700)
-        (self.runtime / 'receipts').chmod(0o700)
-        self.manifest.update(executable=str(executable), bundle=wanted)
-        self.manifest_path.write_text(json.dumps(self.manifest))
-        with mock.patch('codex_workbench.native_account_routing._DESKTOP_CLI_BUNDLE', bundle), \
-                mock.patch('codex_workbench.native_account_routing.os.execve') as execute:
-            launch_verified_runtime(self.root, ['app-server'])
-            target, args, env = execute.call_args.args
-            self.assertEqual(target, executable)
-            self.assertEqual(args, [str(executable), 'app-server'])
-            self.assertEqual(env['CODEX_WORKBENCH_ACCOUNT_DB'], str(self.db))
-            execute.reset_mock()
-
-            (bundle / 'CodexCLI.app/Contents/MacOS/codex').write_bytes(b'updated embedded cli')
-            with self.assertRaisesRegex(ValueError, 'native_runtime_bundle_mismatch'):
-                launch_verified_runtime(self.root, ['app-server'])
-            execute.assert_not_called()
-        self.ps.assert_not_called()
-
-    def test_explicit_account_launch_does_not_inherit_the_default_selector(self):
-        executable = self.runtime / 'codex-fixture'
-        self.exe.rename(executable)
-        executable.chmod(0o700)
-        self.manifest['executable'] = str(executable)
-        self.manifest_path.write_text(json.dumps(self.manifest))
-        environment = {
-            'CODEX_WORKBENCH_EXPLICIT_ACCOUNT': '1',
-            'CODEX_HOME': str(self.root / 'selected-account'),
-            'CODEX_WORKBENCH_ACCOUNT_DB': 'inherited',
-            'CODEX_WORKBENCH_RUNTIME_RECEIPTS': 'inherited',
-        }
-        with mock.patch.dict(os.environ, environment), mock.patch('os.execve') as execute:
-            launch_verified_runtime(self.root, ['app-server'])
-        child = execute.call_args.args[2]
-        self.assertEqual(child['CODEX_HOME'], environment['CODEX_HOME'])
-        self.assertNotIn('CODEX_WORKBENCH_ACCOUNT_DB', child)
-        self.assertNotIn('CODEX_WORKBENCH_RUNTIME_RECEIPTS', child)
 
     def test_current_blocked_upgrade_exposes_retry_time_only(self):
         self.upgrade_fixture('blocked')

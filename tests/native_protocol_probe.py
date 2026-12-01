@@ -18,12 +18,14 @@ from pathlib import Path
 class LocalModel:
     """只返回合成文本，保存调用次数及上下文标记，绝不保存请求正文。"""
 
-    def __init__(self, label: str, failures=()):
+    def __init__(self, label: str, failures=(), *, on_request=None, respond=None):
         self.failures = list(failures)
         self.label = label
         self.calls = 0
         self.saw_previous = False
         self.saw_auth = False
+        self.test_revision = None
+        self.sample_identity = None
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,6 +39,15 @@ class LocalModel:
                     return
                 body = self.rfile.read(size)
                 model.calls += 1
+                model.test_revision = self.headers.get('X-Test-Revision')
+                model.sample_identity = {
+                    'Bearer integration-fixture-one': 'A',
+                    'Bearer integration-fixture-two': 'B',
+                }.get(self.headers.get('Authorization'))
+                if on_request is not None:
+                    on_request(model.sample_identity)
+                if respond is not None and respond(self, model.sample_identity, body):
+                    return
                 failure = model.failures.pop(0) if model.failures else None
                 if failure == "reset":
                     self.close_connection = True
@@ -91,7 +102,7 @@ class LocalModel:
 class ProbeRpc:
     """真实 stdio 协议客户端，支持响应与通知分流，拒绝所有工具请求。"""
 
-    async def start(self, cli: Path, home: Path, database: Path, model: LocalModel, *, provider: str = 'probe', api_key: str | None = None):
+    async def start(self, cli: Path, home: Path, database: Path, model: LocalModel, *, provider: str = 'probe', api_key: str | None = None, use_config_default: bool = False):
         # 使用白名单环境和临时 HOME；不能继承当前桌面的认证、MCP 或代理环境。
         env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'SYSTEMROOT') if key in os.environ}
         env.update(HOME=str(home), CODEX_HOME=str(home))
@@ -101,6 +112,8 @@ class ProbeRpc:
                     f'model_providers.{provider}.wire_api': 'responses',
                     f'model_providers.{provider}.requires_openai_auth': False,
                     'check_for_update_on_startup': False, 'analytics.enabled': False, 'features.apps': False}
+        if use_config_default:
+            del settings['model_provider']
         if provider == 'openai':
             settings = {key: value for key, value in settings.items() if not key.startswith('model_providers.')}
             settings.update(openai_base_url=model.url)
@@ -130,8 +143,7 @@ class ProbeRpc:
             while line := await self.process.stdout.readline():
                 message = json.loads(line)
                 if 'id' in message and 'method' in message:
-                    self.rejected_tools += 1
-                    await self._send({'id': message['id'], 'error': {'code': -32601, 'message': 'Probe rejects tools'}})
+                    await self.handle_server_request(message)
                 elif 'id' in message:
                     target = self.pending.get(message['id'])
                     if target and not target.done():
@@ -142,6 +154,10 @@ class ProbeRpc:
             for target in self.pending.values():
                 if not target.done():
                     target.set_exception(RuntimeError('probe transport closed'))
+
+    async def handle_server_request(self, message):
+        self.rejected_tools += 1
+        await self._send({'id': message['id'], 'error': {'code': -32601, 'message': 'Probe rejects tools'}})
 
     async def call(self, method: str, params: dict):
         """调用真实协议；错误只返回官方错误码，不打印请求、响应正文。"""

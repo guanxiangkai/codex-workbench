@@ -43,6 +43,13 @@ class DefaultRoutingTests(unittest.TestCase):
             self.config.write_text(text)
             self.assertEqual(default_routing_status(self.root, self.config)['routing_reason'], 'native_gateway_inactive')
 
+    def test_native_installation_ignores_previous_gateway(self):
+        (self.root / 'native-account-runtime').mkdir()
+        result = default_routing_status(self.root, self.config)
+        self.assertEqual(result['routing_mode'], 'native_request_snapshot')
+        self.assertFalse(result['routing_ready'])
+        self.client.request.assert_not_called()
+
     def test_stale_status_or_dead_gateway_never_reports_success(self):
         self.response.status = 503
         self.assertFalse(default_routing_status(self.root, self.config)['routing_ready'])

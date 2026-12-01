@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 
 
 # 只比较接入实际依赖的字段；文案和无关可选字段变化不算破坏。
@@ -28,8 +29,12 @@ FIELDS = {
 }
 METHODS = {'initialize', 'thread/start', 'turn/start', 'thread/resume', 'thread/read',
            'thread/list', 'thread/archive', 'project/create', 'project/list'}
+NEXT_REQUEST_CASE = 'same_turn_next_request_default_change'
+ACCOUNT_CASES = {'same_thread_default_change', 'inflight_keeps_account', NEXT_REQUEST_CASE}
+BROWSER_CASE = 'desktop_browser_page_read'
 NATIVE_CASES = {'new_task_default', 'prewarm_default_change', 'existing_thread_owner',
-                'tool_callback_routing', 'inactive_archive', 'restart_resume', 'primary_identity_unchanged'}
+                'tool_callback_routing', 'inactive_archive', 'restart_resume', 'primary_identity_unchanged',
+                BROWSER_CASE} | ACCOUNT_CASES
 PROTOCOL_CASES = {'shared_project', 'first_turn_completed', 'first_backend_only', 'same_thread_after_resume',
                   'second_turn_completed', 'new_backend_used', 'previous_context_received', 'visible_in_list',
                   'archive_using_storage_owner', 'no_auth_headers', 'no_tool_execution'}
@@ -98,18 +103,53 @@ def protocol_contract(directory: Path) -> dict:
     return contract
 
 
+def next_request_account(trace: dict | None) -> bool | None:
+    """用模型侧的两条请求记录关联工具往返。缺少可比记录时返回未知。"""
+    if not isinstance(trace, dict):
+        return None
+    before, after = trace.get('before'), trace.get('after')
+    selected = trace.get('selected_before_next_request')
+    if not isinstance(before, dict) or not isinstance(after, dict) or not isinstance(selected, str) or not selected.strip():
+        return None
+    for request, tool_field in ((before, 'tool_call_id'), (after, 'tool_result_for')):
+        for field in ('thread', 'turn', 'request', 'account', tool_field):
+            if not isinstance(request.get(field), str) or not request[field].strip():
+                return None
+    if (before['thread'] != after['thread'] or before['turn'] != after['turn']
+            or before['request'] == after['request'] or before['account'] == selected
+            or before['tool_call_id'] != after['tool_result_for']):
+        return None
+    if type(after.get('completed')) is not bool:
+        return None
+    return after['completed'] and after['account'] == selected
+
+
+def desktop_acceptance(native: dict | None, artifacts: dict | None) -> dict:
+    """只采纳这组桌面、内置 CLI、待验执行器的现场结果；未知与实测失败分别报告。"""
+    expected = (native or {}).get('artifacts')
+    cases = (native or {}).get('cases')
+    hashes = ('desktop_sha256', 'cli_sha256', 'candidate_sha256')
+    matched = isinstance(artifacts, dict) and isinstance(expected, dict) and all(
+        isinstance(artifacts.get(key), str) and re.fullmatch('[0-9a-f]{64}', artifacts[key])
+        and expected.get(key) == artifacts[key] for key in hashes)
+    results = dict(cases) if matched and isinstance(cases, dict) else {}
+    if matched and results.get(NEXT_REQUEST_CASE) is not False:
+        results[NEXT_REQUEST_CASE] = next_request_account(native.get('same_turn_request_trace'))
+    failed = sorted(case for case in NATIVE_CASES if results.get(case) is False)
+    missing = sorted(case for case in NATIVE_CASES if type(results.get(case)) is not bool)
+    return {'artifacts_matched': matched, 'failed_cases': failed, 'unverified_cases': missing,
+            'account_cases': {case: results.get(case) if case not in missing else None
+                              for case in sorted(ACCOUNT_CASES)},
+            'browser_page_read': results.get(BROWSER_CASE) if BROWSER_CASE not in missing else None,
+            'native_acceptance_passed': matched and not failed and not missing}
+
+
 def evaluate_upgrade(baseline: dict, observed: dict, checks: dict,
                      native_acceptance: dict | None = None, *, artifacts: dict | None = None) -> dict:
     """同时要求协议、隔离行为与准确版本的原生验收；任何缺证据均不放行。"""
     changes = sorted(key for key in baseline.keys() | observed.keys() if baseline.get(key) != observed.get(key))
     behavior_ok = all(checks.get(case) is True for case in PROTOCOL_CASES)
-    native = native_acceptance or {}
-    # 两个制品摘要都须准确匹配；版本号相同也不能沿用被替换代码的验收。
-    hashes = ('cli_sha256', 'desktop_sha256')
-    artifact_match = bool(artifacts) and all(
-        isinstance(artifacts.get(key), str) and len(artifacts[key]) == 64
-        and artifacts[key] == native.get('artifacts', {}).get(key) for key in hashes)
-    native_ok = artifact_match and all(native.get('cases', {}).get(case) is True for case in NATIVE_CASES)
+    desktop = desktop_acceptance(native_acceptance, artifacts)
     return {'protocol_compatible': not changes, 'changed_contracts': changes,
-            'isolated_behavior_passed': behavior_ok, 'native_acceptance_passed': native_ok,
-            'native_routing_ready': not changes and behavior_ok and native_ok}
+            'isolated_behavior_passed': behavior_ok, **desktop,
+            'native_routing_ready': not changes and behavior_ok and desktop['native_acceptance_passed']}

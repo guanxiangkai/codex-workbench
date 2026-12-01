@@ -2,16 +2,104 @@
 
 import json
 from pathlib import Path
+import plistlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from codex_workbench.native_compatibility import NATIVE_CASES, PROTOCOL_CASES, evaluate_upgrade, protocol_contract
-from codex_workbench.native_compatibility import _shape
+from codex_workbench.native_compatibility import NEXT_REQUEST_CASE, _shape, desktop_acceptance, file_digest
 
 
 class NativeCompatibilityTests(unittest.TestCase):
-    artifacts = {'cli_sha256': 'a' * 64, 'desktop_sha256': 'b' * 64}
+    artifacts = {'cli_sha256': 'a' * 64, 'desktop_sha256': 'b' * 64, 'candidate_sha256': 'c' * 64}
+
+    def reviewed_receipt(self):
+        return {
+            'artifacts': self.artifacts,
+            'cases': {case: True for case in NATIVE_CASES},
+            'same_turn_request_trace': {
+                'before': {'thread': 'chat', 'turn': 'turn1', 'request': 'r1',
+                           'account': 'A', 'tool_call_id': 'tool1'},
+                'selected_before_next_request': 'B',
+                'after': {'thread': 'chat', 'turn': 'turn1', 'request': 'r2',
+                          'account': 'B', 'tool_result_for': 'tool1', 'completed': True},
+            },
+        }
+
+    def test_failed_browser_with_working_accounts_and_replaced_candidate(self):
+        checks = {case: True for case in PROTOCOL_CASES}
+        native = self.reviewed_receipt()
+        native['cases']['desktop_browser_page_read'] = False
+        result = evaluate_upgrade({}, {}, checks, native, artifacts=self.artifacts)
+        self.assertTrue(all(result['account_cases'].values()))
+        self.assertIs(result['browser_page_read'], False)
+        self.assertFalse(result['native_routing_ready'])
+        replaced = {**self.artifacts, 'candidate_sha256': 'd' * 64}
+        result = evaluate_upgrade({}, {}, checks, native, artifacts=replaced)
+        self.assertIsNone(result['browser_page_read'])
+        self.assertFalse(result['artifacts_matched'])
+        self.assertEqual(set(result['unverified_cases']), NATIVE_CASES)
+
+    def test_checkbox_alone_does_not_prove_which_account_answered(self):
+        receipt = self.reviewed_receipt()
+        del receipt['same_turn_request_trace']
+        result = desktop_acceptance(receipt, self.artifacts)
+        self.assertIn(NEXT_REQUEST_CASE, result['unverified_cases'])
+        self.assertFalse(result['native_acceptance_passed'])
+
+    def test_desktop_only_reads_candidate_bytes_without_executing_them(self):
+        validator = Path(__file__).resolve().parents[1] / 'validate_native_compatibility.py'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / 'Sample.app'
+            resources = app / 'Contents' / 'Resources'
+            cli = resources / 'codex-cli/CodexCLI.app/Contents/MacOS/codex'
+            cli.parent.mkdir(parents=True)
+            cli.write_bytes(b'embedded')
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleShortVersionString': 'test', 'CFBundleVersion': '1'}))
+            archive = resources / 'app.asar'
+            archive.write_bytes(b'desktop')
+            candidate = root / 'candidate'
+            candidate.write_bytes(b'candidate')
+            receipt = self.reviewed_receipt()
+            receipt['artifacts'] = {'cli_sha256': file_digest(cli), 'desktop_sha256': file_digest(archive),
+                                    'candidate_sha256': file_digest(candidate)}
+            receipt_path = root / 'receipt.json'
+            receipt_path.write_text(json.dumps(receipt))
+            command = [sys.executable, str(validator), '--app', str(app), '--desktop-only',
+                       '--native-acceptance', str(receipt_path), '--candidate', str(candidate)]
+            for label, expected in [('matching', 0), ('replacement', 2)]:
+                if label == 'replacement':
+                    candidate.write_bytes(b'other')
+                report = root / (label + '.json')
+                result = subprocess.run([*command, '--report', str(report)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                decision = json.loads(report.read_text())['decision']
+                self.assertIs(decision['native_acceptance_passed'], expected == 0)
+
+    def test_wrong_account_or_failed_response_after_tool_is_a_failure(self):
+        for changed in [{'account': 'A'}, {'completed': False}]:
+            with self.subTest(changed=changed):
+                receipt = self.reviewed_receipt()
+                receipt['same_turn_request_trace']['after'].update(changed)
+                result = desktop_acceptance(receipt, self.artifacts)
+                self.assertIn(NEXT_REQUEST_CASE, result['failed_cases'])
+                self.assertFalse(result['native_acceptance_passed'])
+
+    def test_retry_another_turn_or_unrelated_tool_is_inconclusive(self):
+        for changed in [{'request': 'r1'}, {'thread': 'other'}, {'turn': 'turn2'},
+                        {'tool_result_for': 'other'}, {'account': ''}, {'completed': 1}]:
+            with self.subTest(changed=changed):
+                receipt = self.reviewed_receipt()
+                receipt['same_turn_request_trace']['after'].update(changed)
+                result = desktop_acceptance(receipt, self.artifacts)
+                self.assertIn(NEXT_REQUEST_CASE, result['unverified_cases'])
+                self.assertFalse(result['native_acceptance_passed'])
+
     def test_protocol_success_without_native_acceptance_does_not_enable_routing(self):
         result = evaluate_upgrade({'a': 1}, {'a': 1}, {case: True for case in PROTOCOL_CASES})
         self.assertTrue(result['protocol_compatible'])
@@ -34,7 +122,7 @@ class NativeCompatibilityTests(unittest.TestCase):
         self.assertFalse(result['native_routing_ready'])
 
     def test_exact_artifacts_and_all_evidence_are_required(self):
-        accepted = {'artifacts': self.artifacts, 'cases': {case: True for case in NATIVE_CASES}}
+        accepted = self.reviewed_receipt()
         checks = {case: True for case in PROTOCOL_CASES}
         self.assertTrue(evaluate_upgrade({}, {}, checks, accepted, artifacts=self.artifacts)['native_routing_ready'])
         del accepted['cases']['prewarm_default_change']

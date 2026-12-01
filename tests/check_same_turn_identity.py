@@ -46,7 +46,7 @@ def send_events(handler, events):
     handler.wfile.write(payload)
 
 
-async def observe(cli, failure, result_file, binding, baseline):
+async def observe(cli, failure, result_file, binding, baseline, refresh_on_retry):
     async with AsyncExitStack() as stack:
         home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         state = home / 'state'
@@ -61,7 +61,7 @@ async def observe(cli, failure, result_file, binding, baseline):
                 f'command = {json.dumps(sys.executable)}\nargs = {json.dumps(helper_args)}\n'
                 'refresh_interval_ms = 1\n')
         else:
-            select_default = configure_fixture(home).write_text
+            select_default = configure_fixture(home, retry_at_sampling_layer=refresh_on_retry).write_text
         records = []
 
         def reply(handler, identity, body):
@@ -72,7 +72,10 @@ async def observe(cli, failure, result_file, binding, baseline):
                        and CALLS[item['call_id']] in json.dumps(item.get('output'))}
             stage = 'two' if 'call_two' in results else 'one' if 'call_one' in results else 'initial'
             records.append((stage, identity))
-            if len(records) == 1 and failure != 'none':
+            if failure == 'after-tool-503' and stage == 'one' and len(records) == 2:
+                handler.send_error(503)
+                return True
+            if len(records) == 1 and failure in ('http503', 'stream'):
                 # The default changes only after the server receives the first request.
                 select_default('B')
                 if failure == 'http503':
@@ -111,7 +114,13 @@ async def observe(cli, failure, result_file, binding, baseline):
                           'turn_count': len(client.turns), 'turn_status': status}), flush=True)
         assert status == 'completed' and len(client.turns) == 1
         assert client.calls == list(CALLS) and client.rejected_tools == 0
-        expected = [('initial', 'A')] * (1 if failure == 'none' else 2) + [('one', 'B'), ('two', 'A')]
+        expected = [('initial', 'A')]
+        if failure in ('http503', 'stream'):
+            expected.append(('initial', 'B' if refresh_on_retry else 'A'))
+        expected.append(('one', 'B'))
+        if failure == 'after-tool-503':
+            expected.append(('one', 'B'))
+        expected.append(('two', 'A'))
         if baseline and failure == 'stream' and records == [('initial', 'A'), ('initial', 'B'), *expected[2:]]:
             print('Baseline reproduced the interrupted-stream owner change')
         else:
@@ -121,10 +130,12 @@ async def observe(cli, failure, result_file, binding, baseline):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('cli', type=Path)
-    parser.add_argument('scenario', choices=['none', 'http503', 'stream'])
+    parser.add_argument('scenario', choices=['none', 'http503', 'stream', 'after-tool-503'])
     parser.add_argument('outputs', nargs='?', type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--binding', type=Path)
     group.add_argument('--baseline', action='store_true')
+    group.add_argument('--refresh-on-retry', action='store_true')
     args = parser.parse_args()
-    asyncio.run(observe(args.cli.resolve(), args.scenario, args.outputs, args.binding, args.baseline))
+    asyncio.run(observe(args.cli.resolve(), args.scenario, args.outputs, args.binding, args.baseline,
+                        args.refresh_on_retry))

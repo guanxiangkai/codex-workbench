@@ -10,7 +10,7 @@ import threading
 from native_protocol_probe import LocalModel, ProbeRpc
 
 
-def configure_fixture(home):
+def configure_fixture(home, *, retry_at_sampling_layer=False):
     selection = home / 'fixture-selection'
     selection.write_text('A')
     helper = home / 'select_fixture.py'
@@ -20,8 +20,12 @@ def configure_fixture(home):
         'samples = {"A": "integration-fixture-one", "B": "integration-fixture-two"}\n'
         'print(samples[Path(sys.argv[1]).read_text()])\n'
     )
+    provider = ''
+    if retry_at_sampling_layer:
+        provider = ('[model_providers.probe]\nrequest_max_retries = 0\n'
+                    'stream_max_retries = 2\nsupports_websockets = false\n')
     (home / 'config.toml').write_text(
-        '[model_providers.probe.auth]\n'
+        provider + '[model_providers.probe.auth]\n'
         f'command = {json.dumps(sys.executable)}\n'
         f'args = {json.dumps([str(helper), str(selection)])}\n'
         'refresh_interval_ms = 1\n'

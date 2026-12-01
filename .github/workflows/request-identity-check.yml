@@ -10,7 +10,7 @@ on:
       - tests/request_owner_fixture.py
       - tests/run_bound_identity_ci.sh
   push:
-    branches: [main]
+    branches: [main, 'ci/workbench-reselect-on-retry-*']
     paths:
       - .github/workflows/request-identity-check.yml
       - tests/check_model_credential_helper.py
@@ -60,6 +60,17 @@ jobs:
       - name: "Receiver observations — ordinary ${{ steps.boundaries.outputs.none }} · HTTP 503 ${{ steps.boundaries.outputs.http503 }} · interrupted stream ${{ steps.boundaries.outputs.stream }}"
         if: always() && steps.boundaries.outcome != 'skipped'
         run: echo 'Account aliases come from the loopback model receiver. All credentials are test values.'
+      - name: Check credential selection after a 503 and a tool call
+        id: reselected
+        shell: bash
+        run: |
+          set -eu
+          for scenario in http503 after-tool-503 stream; do
+            sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2" "$3" "$4" --refresh-on-retry' -- "$PWD/tests/check_same_turn_identity.py" "$VERIFY_CLI" "$scenario" "$GITHUB_OUTPUT"
+          done
+      - name: "Reselected at receiver — HTTP 503 ${{ steps.reselected.outputs.http503 }} · after tool ${{ steps.reselected.outputs['after-tool-503'] }} · interrupted stream ${{ steps.reselected.outputs.stream }}"
+        if: always() && steps.reselected.outcome != 'skipped'
+        run: echo 'The receiver checked the credential on each actual attempt.'
       - name: Bind the fixture account to the native logical request
         id: bound
         shell: bash

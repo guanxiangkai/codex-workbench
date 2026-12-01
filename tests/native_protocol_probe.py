@@ -18,7 +18,7 @@ from pathlib import Path
 class LocalModel:
     """只返回合成文本，保存调用次数及上下文标记，绝不保存请求正文。"""
 
-    def __init__(self, label: str, failures=(), *, on_request=None):
+    def __init__(self, label: str, failures=(), *, on_request=None, respond=None):
         self.failures = list(failures)
         self.label = label
         self.calls = 0
@@ -46,6 +46,8 @@ class LocalModel:
                 }.get(self.headers.get('Authorization'))
                 if on_request is not None:
                     on_request(model.sample_identity)
+                if respond is not None and respond(self, model.sample_identity, body):
+                    return
                 failure = model.failures.pop(0) if model.failures else None
                 if failure == "reset":
                     self.close_connection = True
@@ -141,8 +143,7 @@ class ProbeRpc:
             while line := await self.process.stdout.readline():
                 message = json.loads(line)
                 if 'id' in message and 'method' in message:
-                    self.rejected_tools += 1
-                    await self._send({'id': message['id'], 'error': {'code': -32601, 'message': 'Probe rejects tools'}})
+                    await self.handle_server_request(message)
                 elif 'id' in message:
                     target = self.pending.get(message['id'])
                     if target and not target.done():
@@ -153,6 +154,10 @@ class ProbeRpc:
             for target in self.pending.values():
                 if not target.done():
                     target.set_exception(RuntimeError('probe transport closed'))
+
+    async def handle_server_request(self, message):
+        self.rejected_tools += 1
+        await self._send({'id': message['id'], 'error': {'code': -32601, 'message': 'Probe rejects tools'}})
 
     async def call(self, method: str, params: dict):
         """调用真实协议；错误只返回官方错误码，不打印请求、响应正文。"""

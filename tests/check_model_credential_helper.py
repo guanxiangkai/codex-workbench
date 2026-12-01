@@ -10,20 +10,31 @@ import threading
 from native_protocol_probe import LocalModel, ProbeRpc
 
 
+def configure_fixture(home):
+    selection = home / 'fixture-selection'
+    selection.write_text('A')
+    helper = home / 'select_fixture.py'
+    helper.write_text(
+        'from pathlib import Path\n'
+        'import sys\n'
+        'samples = {"A": "integration-fixture-one", "B": "integration-fixture-two"}\n'
+        'print(samples[Path(sys.argv[1]).read_text()])\n'
+    )
+    (home / 'config.toml').write_text(
+        '[model_providers.probe.auth]\n'
+        f'command = {json.dumps(sys.executable)}\n'
+        f'args = {json.dumps([str(helper), str(selection)])}\n'
+        'refresh_interval_ms = 1\n'
+    )
+    return selection
+
+
 async def check(cli):
     async with AsyncExitStack() as stack:
         home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         state = home / 'state'
         state.mkdir()
-        selection = home / 'fixture-selection'
-        selection.write_text('A')
-        helper = home / 'select_fixture.py'
-        helper.write_text(
-            'from pathlib import Path\n'
-            'import sys\n'
-            'samples = {"A": "integration-fixture-one", "B": "integration-fixture-two"}\n'
-            'print(samples[Path(sys.argv[1]).read_text()])\n'
-        )
+        selection = configure_fixture(home)
         received = threading.Event()
         release = threading.Event()
         identities = []
@@ -37,12 +48,6 @@ async def check(cli):
 
         endpoint = LocalModel('fixture', on_request=record)
         stack.callback(endpoint.close)
-        (home / 'config.toml').write_text(
-            '[model_providers.probe.auth]\n'
-            f'command = {json.dumps(sys.executable)}\n'
-            f'args = {json.dumps([str(helper), str(selection)])}\n'
-            'refresh_interval_ms = 1\n'
-        )
         client = ProbeRpc()
         stack.push_async_callback(client.close)
         await client.start(cli, home, state, endpoint)

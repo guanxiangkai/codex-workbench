@@ -79,3 +79,16 @@ jobs:
         run: |
           set -euo pipefail
           sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2"' -- "$PWD/tests/check_model_credential_helper.py" "$VERIFY_CLI"
+      - name: Check same-turn tool results and independent retry paths
+        id: boundaries
+        shell: bash
+        run: |
+          set -eu
+          result=0
+          for scenario in none http503 stream; do
+            sudo unshare --net bash -c 'ip link set lo up && exec runuser -u runner -- python3 -B "$1" "$2" "$3" "$4"' -- "$PWD/tests/check_same_turn_identity.py" "$VERIFY_CLI" "$scenario" "$GITHUB_OUTPUT" || result=1
+          done
+          exit "$result"
+      - name: "Receiver observations — ordinary ${{ steps.boundaries.outputs.none }} · HTTP 503 ${{ steps.boundaries.outputs.http503 }} · interrupted stream ${{ steps.boundaries.outputs.stream }}"
+        if: always() && steps.boundaries.outcome != 'skipped'
+        run: echo 'Account aliases come from the loopback model receiver. All credentials are test values.'

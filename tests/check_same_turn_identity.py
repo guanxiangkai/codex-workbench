@@ -1,6 +1,7 @@
 """Check retry ownership and tool continuations against a loopback-only fixture."""
 
 import asyncio
+import argparse
 from contextlib import AsyncExitStack
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import tempfile
 
 from check_model_credential_helper import configure_fixture
 from native_protocol_probe import LocalModel, ProbeRpc
+import request_owner_fixture
 
 
 TOOL = 'fixture_echo'
@@ -16,8 +18,8 @@ CALLS = {'call_one': 'fixture-result-one', 'call_two': 'fixture-result-two'}
 
 
 class EchoClient(ProbeRpc):
-    def __init__(self, selection):
-        self.selection = selection
+    def __init__(self, select_default):
+        self.select_default = select_default
         self.calls = []
         self.turns = set()
 
@@ -30,7 +32,7 @@ class EchoClient(ProbeRpc):
             return await super().handle_server_request(message)
         self.calls.append(call_id)
         self.turns.add(params['turnId'])
-        self.selection.write_text('B' if call_id == 'call_one' else 'A')
+        self.select_default('B' if call_id == 'call_one' else 'A')
         await self._send({'id': message['id'], 'result': {
             'success': True, 'contentItems': [{'type': 'inputText', 'text': CALLS[call_id]}]}})
 
@@ -44,12 +46,22 @@ def send_events(handler, events):
     handler.wfile.write(payload)
 
 
-async def observe(cli, failure, result_file=None):
+async def observe(cli, failure, result_file, binding, baseline):
     async with AsyncExitStack() as stack:
         home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         state = home / 'state'
         state.mkdir()
-        selection = configure_fixture(home)
+        if binding:
+            request_owner_fixture.initialize(binding)
+            def select_default(owner):
+                request_owner_fixture.select(binding, owner)
+            helper_args = [str(Path(request_owner_fixture.__file__).resolve()), 'fixture-value', str(binding)]
+            (home / 'config.toml').write_text(
+                '[model_providers.probe.auth]\n'
+                f'command = {json.dumps(sys.executable)}\nargs = {json.dumps(helper_args)}\n'
+                'refresh_interval_ms = 1\n')
+        else:
+            select_default = configure_fixture(home).write_text
         records = []
 
         def reply(handler, identity, body):
@@ -62,7 +74,7 @@ async def observe(cli, failure, result_file=None):
             records.append((stage, identity))
             if len(records) == 1 and failure != 'none':
                 # The default changes only after the server receives the first request.
-                selection.write_text('B')
+                select_default('B')
                 if failure == 'http503':
                     handler.send_error(503)
                 else:
@@ -83,7 +95,7 @@ async def observe(cli, failure, result_file=None):
 
         endpoint = LocalModel('fixture', respond=reply)
         stack.callback(endpoint.close)
-        client = EchoClient(selection)
+        client = EchoClient(select_default)
         stack.push_async_callback(client.close)
         await client.start(cli, home, state, endpoint)
         thread = await client.call('thread/start', {'cwd': str(home), 'approvalPolicy': 'never',
@@ -99,13 +111,20 @@ async def observe(cli, failure, result_file=None):
                           'turn_count': len(client.turns), 'turn_status': status}), flush=True)
         assert status == 'completed' and len(client.turns) == 1
         assert client.calls == list(CALLS) and client.rejected_tools == 0
-        expected = [('initial', 'A')] * (1 if failure == 'none' else 2)
-        assert records == expected + [('one', 'B'), ('two', 'A')], 'Request ownership did not match'
+        expected = [('initial', 'A')] * (1 if failure == 'none' else 2) + [('one', 'B'), ('two', 'A')]
+        if baseline and failure == 'stream' and records == [('initial', 'A'), ('initial', 'B'), *expected[2:]]:
+            print('Baseline reproduced the interrupted-stream owner change')
+        else:
+            assert records == expected, 'Request ownership did not match'
 
 
 if __name__ == '__main__':
-    mode = sys.argv[2]
-    if mode not in ('none', 'http503', 'stream'):
-        raise SystemExit('Expected none, http503 or stream')
-    result_file = Path(sys.argv[3]) if len(sys.argv) == 4 else None
-    asyncio.run(observe(Path(sys.argv[1]).resolve(), mode, result_file))
+    parser = argparse.ArgumentParser()
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('scenario', choices=['none', 'http503', 'stream'])
+    parser.add_argument('outputs', nargs='?', type=Path)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--binding', type=Path)
+    group.add_argument('--baseline', action='store_true')
+    args = parser.parse_args()
+    asyncio.run(observe(args.cli.resolve(), args.scenario, args.outputs, args.binding, args.baseline))

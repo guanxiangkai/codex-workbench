@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from .catalog import VERSION
+from .codex_cli import bundled_cli
 from .runtime import RuntimeClient, default_data_dir, default_resources_dir, serve
 
 
@@ -13,7 +14,7 @@ def main():
     parser.add_argument("command", nargs="?", choices=["mcp", "runtime", "preview", "status"], default="mcp")
     parser.add_argument("--data-dir", type=Path, default=default_data_dir())
     parser.add_argument("--resources-dir", type=Path, default=default_resources_dir())
-    parser.add_argument("--codex", default="/Applications/ChatGPT.app/Contents/Resources/codex" if Path("/Applications/ChatGPT.app/Contents/Resources/codex").exists() else "codex")
+    parser.add_argument("--codex", default=str(bundled_cli() or "codex"))
     parser.add_argument("--preview-port", type=int, help="runtime 的受管回环预览端口；临时测试可传 0")
     parser.add_argument("--page", choices=["workbench"], default="workbench")
     parser.add_argument("--entry-revision", help=argparse.SUPPRESS)

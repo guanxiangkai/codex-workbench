@@ -46,7 +46,7 @@ def current_account_home() -> str:
 
 
 def account_environment(account_home: str, inherited: Mapping[str, str] | None = None, *, use_current: bool = False) -> dict[str, str]:
-    """仅修改子进程环境；清除可覆盖账户身份的环境凭据，避免借用宿主账户。"""
+    """仅修改子进程环境；显式账户不继承工作台默认账户选择。"""
     if use_current:
         directory = current_account_home()
         if str(Path(account_home).resolve()) != directory:
@@ -57,6 +57,9 @@ def account_environment(account_home: str, inherited: Mapping[str, str] | None =
     for name in ("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_FEDERATION_RULE_ID",
                  "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
         result.pop(name, None)
+    result.pop("CODEX_WORKBENCH_ACCOUNT_DB", None)
+    result.pop("CODEX_WORKBENCH_RUNTIME_RECEIPTS", None)
+    result["CODEX_WORKBENCH_EXPLICIT_ACCOUNT"] = "1"
     result["CODEX_HOME"] = directory
     return result
 

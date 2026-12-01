@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import tomllib
 
+from .native_account_routing import default_routing_status as native_routing_status
+
 
 def gateway_endpoint(data_dir: Path) -> str:
     """返回可用本机端点；路由缺失时拒绝执行，不静默直连旧账户。"""
@@ -34,6 +36,10 @@ def gateway_endpoint(data_dir: Path) -> str:
 
 def default_routing_status(data_dir: Path, config_path: Path | None = None) -> dict:
     """偏好保存和原生接入分别报告，不把数据库写成功当作切换已生效。"""
+    root = Path(data_dir)
+    native = root / "native-account-runtime"
+    if native.exists() or native.is_symlink() or not (root / "model-gateway").is_dir():
+        return native_routing_status(root)
     try:
         endpoint = gateway_endpoint(data_dir)
     except ValueError:

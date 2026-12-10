@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tomllib
@@ -107,20 +108,43 @@ def start():
     print(json.dumps({'start_requested':True}))
 
 
-def replace_config(before: bytes, after: bytes):
+def config_target(linked_target=None):
+    if not CONFIG.is_symlink() and linked_target is None:
+        return CONFIG
+    if linked_target is None or not CONFIG.is_symlink():
+        raise ValueError('需明确指定宿主配置链接的实体文件')
+    target = Path(linked_target)
+    if (not target.is_absolute() or not target.is_relative_to(Path.home())
+            or target.resolve(strict=True) != target or CONFIG.resolve(strict=True) != target):
+        raise ValueError('宿主配置链接目标不匹配')
+    for path in (target, *target.parents):
+        info = path.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError('宿主配置路径所有者或权限无效')
+        if path == Path.home():
+            break
+    info = target.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError('宿主配置目标不是独立普通文件')
+    return target
+
+
+def replace_config(before: bytes, after: bytes, linked_target=None):
     """仅替换已核验的同一配置；临时文件留在官方本机目录，权限保持 0600。"""
-    if CONFIG.is_symlink() or CONFIG.read_bytes()!=before:raise ValueError('原生配置已变化，未覆盖')
+    target = config_target(linked_target)
+    if target.read_bytes()!=before:raise ValueError('原生配置已变化，未覆盖')
     tomllib.loads(after.decode())
-    temporary=CONFIG.with_name('config.gateway-'+secrets.token_hex(6)+'.tmp')
+    temporary=target.with_name('config.gateway-'+secrets.token_hex(6)+'.tmp')
     fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     try:
         with os.fdopen(fd,'wb') as stream:stream.write(after);stream.flush();os.fsync(stream.fileno())
-        if CONFIG.read_bytes()!=before:raise ValueError('原生配置发生并发修改，未覆盖')
-        os.replace(temporary,CONFIG)
+        if config_target(linked_target)!=target or target.read_bytes()!=before:
+            raise ValueError('原生配置发生并发修改，未覆盖')
+        os.replace(temporary,target)
     finally:temporary.unlink(missing_ok=True)
 
 
-def activate():
+def activate(linked_target=None):
     """服务验收后接入固定 provider；先确认既有会话归主账户，不修改原生记录。"""
     status=json.loads((ROOT/'status.json').read_text())
     if status.get('ready') is not True:raise ValueError('网关尚未就绪')
@@ -132,7 +156,7 @@ def activate():
     evidence=json.loads((ROOT/'subscription-validation.json').read_text())
     if evidence.get('passed') is not True:raise ValueError('缺少真实账户验收')
     if json.loads((ROOT/'builtin-official-cli-validation.json').read_text()).get('passed') is not True:raise ValueError('原生提供方 CLI 链路尚未通过')
-    before=CONFIG.read_bytes();text=before.decode()
+    before=config_target(linked_target).read_bytes();text=before.decode()
     # 只迁移本工具原样写入的旧块；第三方 provider 和手工修改的块保持不动。
     disabled_top=TOP.replace('model_provider = "workbench_gateway"', 'model_provider = "openai"')
     if TOP in text or disabled_top in text:
@@ -144,7 +168,7 @@ def activate():
     if not backup.exists():
         fd=os.open(backup,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(fd,'wb') as stream:stream.write(before)
-    if after!=before:replace_config(before,after)
+    if after!=before:replace_config(before,after,linked_target)
     result={'enabled':True,'mode':'openai_endpoint','configuration_changed':after!=before,
             'native_reload_required':True,'native_ui_verified':False}
     atomic_json(ROOT/'activation.json',result)
@@ -171,24 +195,27 @@ def recovery():
     print(json.dumps({'recovery_enabled':True,'request_retries':4,'stream_retries':5,'other_configuration_preserved':True}))
 
 
-def deactivate():
+def deactivate(linked_target=None):
     """仅移除本工具原样写入的配置块；其他编辑保留，修改过的块拒绝自动覆盖。"""
-    before=CONFIG.read_bytes();text=before.decode()
+    before=config_target(linked_target).read_bytes();text=before.decode()
     if ENDPOINT_BLOCK in text:
         after=disable_builtin(text)
     else:
         if text.count(TOP)!=1 or text.count(BOTTOM)!=1:raise ValueError('接入块已变化，未自动修改')
         after=text.replace(TOP,'',1).replace(BOTTOM,'',1)
-    replace_config(before,after.encode())
+    replace_config(before,after.encode(),linked_target)
     atomic_json(ROOT/'activation.json',{'enabled':False})
     print(json.dumps({'enabled':False,'other_configuration_preserved':True}))
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['prepare','start','activate','recovery','deactivate','status'])
+    parser.add_argument('--linked-config-target',type=Path,help='启用或撤回时指定已登记宿主配置链接的实体文件')
     args=parser.parse_args()
     try:
         if args.action=='status':print((ROOT/'status.json').read_text())
+        elif args.action in ('activate','deactivate'):globals()[args.action](args.linked_config_target)
+        elif args.linked_config_target is not None:parser.error('此操作不能指定宿主配置链接')
         else:globals()[args.action]()
     except Exception:
         print(json.dumps({'success':False,'error':'gateway_control_failed'}));raise SystemExit(1)

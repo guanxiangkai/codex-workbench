@@ -13,6 +13,31 @@ from unittest.mock import MagicMock, patch
 
 
 class GatewayReactivationTests(unittest.TestCase):
+    def test_registered_host_target_preserves_link_and_rejects_retarget(self):
+        source = Path(__file__).resolve().parents[1] / 'gateway_control.py'
+        spec = importlib.util.spec_from_file_location('gateway_host_config_test', source)
+        module = importlib.util.module_from_spec(spec)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            with patch.object(Path, 'home', return_value=home):
+                spec.loader.exec_module(module)
+                module.CONFIG.parent.mkdir()
+                target = home / 'host-config.toml'
+                target.write_text('model="old"\n')
+                module.CONFIG.symlink_to(target)
+                with self.assertRaises(ValueError):
+                    module.config_target()
+                module.replace_config(target.read_bytes(), b'model="new"\n', target)
+                self.assertTrue(module.CONFIG.is_symlink())
+                self.assertEqual(module.CONFIG.read_text(), 'model="new"\n')
+                other = home / 'other.toml'
+                other.write_bytes(target.read_bytes())
+                module.CONFIG.unlink()
+                module.CONFIG.symlink_to(other)
+                with self.assertRaises(ValueError):
+                    module.replace_config(target.read_bytes(), b'model="wrong"\n', target)
+                self.assertEqual(other.read_bytes(), target.read_bytes())
+
     def test_prepare_defaults_to_dynamic_and_explicitly_migrates_legacy_policy(self):
         cases = ((None, None, 'registered_accounts'),
                  ('fixed', None, 'fixed'),

@@ -52,7 +52,7 @@ def main():
                   'model_providers.workbench_gateway.supports_websockets':False,
                   'model_providers.workbench_gateway.request_max_retries':4,
                   'model_providers.workbench_gateway.stream_max_retries':5,
-                  'sqlite_home':str(temporary/'state'),'log_dir':str(temporary/'logs'),
+                  'log_dir':str(temporary/'logs'),
                   'model_instructions_file':str(temporary/'instructions.md'),'project_doc_max_bytes':0,
                   'features.apps':False,'analytics.enabled':False}
         if args.builtin:
@@ -63,8 +63,11 @@ def main():
                  '--skip-git-repo-check','--json','-s','read-only','-C',str(temporary)]
         for key,value in settings.items():command.extend(['-c',key+'='+json.dumps(value)])
         command.append(prompt)
+        # --ephemeral does not save the chat. A new sqlite_home paired with the real
+        # account home can stall startup while the CLI indexes its existing sessions.
         result=subprocess.run(command,env=account_environment(current_account_home(),use_current=True),
-                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240 if args.tools else 90)
+                              stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                              timeout=240 if args.tools else 90)
         record={'exit_code':result.returncode,'completed':False,'expected_reply':False,'thread_id':None,'tool_calls':0}
         combined=(result.stdout+result.stderr).decode(errors='replace')
         record['failure_codes']=[code for code in ('upstream_rejected','gateway_unavailable','gateway_auth_required','encoding_unsupported',

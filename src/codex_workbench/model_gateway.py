@@ -26,7 +26,8 @@ MAX_BODY = 32 * 1024 * 1024
 PATHS = {'/v1/responses': '/responses', '/v1/responses/compact': '/responses/compact'}
 # HTTP 请求携带完整上下文，不向新默认账户转发旧账户的服务器亲和状态。
 REQUEST_HEADERS = {'openai-beta', 'x-codex-turn-metadata',
-                   'x-codex-beta-features', 'x-codex-version', 'session_id', 'conversation_id'}
+                   'x-codex-beta-features', 'x-codex-version', 'session_id', 'conversation_id',
+                   'x-openai-internal-codex-residency'}
 RESPONSE_HEADERS = {'content-type', 'content-encoding', 'x-request-id', 'retry-after',
                     'x-codex-turn-state', 'openai-processing-ms'}
 
@@ -313,6 +314,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._authorize()
             if self.path not in PATHS:
                 raise GatewayError('endpoint_not_supported', '不支持此模型接口', 404)
+            if any(name in self.headers for name in ('x-openai-account-routing-override',
+                                                       'x-openai-actor-authorization')):
+                raise GatewayError('workspace_route_required', '此请求需要原工作区的账户路由', 409)
             if self.headers.get('Upgrade') or self.headers.get('Transfer-Encoding'):
                 raise GatewayError('transport_not_supported', '请求须为带长度的 HTTP JSON', 400)
             lengths = self.headers.get_all('Content-Length', [])
@@ -342,7 +346,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 forwarded = raw if encoding in ('', 'identity') else gzip.decompress(raw)
                 with upstream.request(PATHS[self.path], forwarded, dict(self.headers), authorization, self.connection) as response:
                     if not 200 <= response.status < 300:
-                        status = response.status if response.status in {400, 401, 403, 408, 409, 413, 429} else 502
+                        status = response.status if response.status in {400, 401, 403, 408, 409, 413, 429, 503} else 502
                         # 仅识别固定协议错误，不转发可能包含请求内容的上游报错正文。
                         reason='rejected'
                         try:

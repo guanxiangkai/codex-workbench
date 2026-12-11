@@ -170,7 +170,7 @@ def activate(linked_target=None):
         with os.fdopen(fd,'wb') as stream:stream.write(before)
     if after!=before:replace_config(before,after,linked_target)
     result={'enabled':True,'mode':'openai_endpoint','configuration_changed':after!=before,
-            'native_reload_required':True,'native_ui_verified':False}
+            'native_reload_required':None if after!=before else False,'native_ui_verified':False}
     atomic_json(ROOT/'activation.json',result)
     print(json.dumps(result))
 

@@ -329,7 +329,7 @@ const s={page:Object.hasOwn(PAGES,INITIAL_PAGE)?INITIAL_PAGE:(WORKBENCH_MODULES[
 const root=document.getElementById('app');const bridge=new Bridge();let abort,snapshotPollTimer,resetCountdownTimer,snapshotPollAttempts=0;
 // 保存状态独立于列表读取，切页和刷新不会重放写入。
 s.accountSaving=null;
-s.accountCreateBusy=false;s.accountChecking=null;
+s.accountCreateBusy=false;s.accountChecking=null;s.loginRetry=null;
 const viewCache=new Map();let cacheContext=null;
 /** 只替换增量中的条目，保留未变化对象引用；版本不匹配时拒绝拼接。 */
 function applySync(cached,response){
@@ -471,7 +471,41 @@ function accountView(data=s.data){
  }).join('')}<button type="button" id="account-create" class="card account account-add" aria-label="新增 Codex 账户" title="新增 Codex 账户" aria-busy="${s.accountCreateBusy}" ${s.accountCreateBusy||s.accountChecking?'disabled':''}><span aria-hidden="true">${s.accountCreateBusy?'…':'+'}</span></button></div>`;
 }
 async function loginAccount(id){if(s.accountChecking)return;s.accountChecking=id;s.error='';render();try{const login=await bridge.tool('account_login',{id});await bridge.openLogin(login.login?.url);message('已打开官方登录页面；完成后点击“确认登录”');}catch(error){s.error=error.message;}finally{s.accountChecking=null;render();}}
-async function createAccount(){if(s.accountCreateBusy||s.accountChecking)return;const name=`Codex ${new Date().toISOString()} ${Math.random().toString(36).slice(2,8)}`;s.accountCreateBusy=true;s.error='';const popup=bridge.embedded?null:window.open('about:blank','_blank');if(popup)popup.opener=null;render();try{const created=await bridge.tool('account_create',{name});const account=created.account;if(!account?.id)throw Error('账户创建结果无效');const login=await bridge.tool('account_login',{id:account.id});await bridge.openLogin(login.login?.url,popup);let ready=false;for(let attempt=0;attempt<300;attempt++){await new Promise(resolve=>setTimeout(resolve,2000));const result=await bridge.tool('account_status',{id:account.id});const status=result.login?.status;if(status==='ready'){ready=true;break;}if(status!=='pending')throw Error('登录未完成，未新增账户，请重试');}if(!ready)throw Error('登录已超时，未新增账户，请重试');await load({refresh:true});if(bridge.embedded){try{await bridge.captureProfile('accounts',account.id);message('已登录；Codex 正在核对官网资料');}catch(error){message('账户已登录；官网资料采集未完成');}}else message('账户已登录');}catch(error){if(popup&&!popup.closed)popup.close();s.error=error.message;}finally{s.accountCreateBusy=false;render();}}
+async function createAccount(resumeId=null){
+ if(s.accountCreateBusy||s.accountChecking)return;
+ s.accountCreateBusy=true;s.error='';s.loginRetry=null;
+ const popup=bridge.embedded?null:window.open('about:blank','_blank');
+ if(popup)popup.opener=null;
+ let id=resumeId;
+ render();
+ try{
+  if(!id){
+   const name=`Codex ${new Date().toISOString()} ${Math.random().toString(36).slice(2,8)}`;
+   const created=await bridge.tool('account_create',{name});
+   id=created.account?.id;
+   if(!id)throw Error('账户创建结果无效');
+  }
+  const {login}=await bridge.tool('account_login',{id});
+  if(login?.url)await bridge.openLogin(login.url,popup);
+  else if(login?.opened){if(popup&&!popup.closed)popup.close();}
+  else throw Error('官方登录页面未打开，请重新登录');
+  for(let attempt=0;attempt<300;attempt++){
+   await new Promise(resolve=>setTimeout(resolve,2000));
+   const result=await bridge.tool('account_status',{id});
+   const status=result.login?.status;
+   if(status==='ready')break;
+   if(status==='identity_mismatch')throw Error('登录的官方账户与所选账户不符，请重新登录');
+   if(status==='failed'||status==='cancelled')throw Error('官方登录未成功，请重新登录');
+   if(status==='expired'||attempt===299)throw Error('等待官方登录已超时，请重新登录');
+   if(!['pending','not_logged_in','completed'].includes(status))throw Error('暂时无法确认官方登录状态，请重试');
+  }
+  await load({refresh:true});
+  if(bridge.embedded){try{await bridge.captureProfile('accounts',id);message('已登录；Codex 正在核对官网资料');}catch(error){message('账户已登录；官网资料采集未完成');}}else message('账户已登录');
+ }catch(error){
+  if(popup&&!popup.closed)popup.close();
+  if(s.page==='accounts'){s.error=error.message;s.loginRetry={id,message:error.message};}
+ }finally{s.accountCreateBusy=false;render();}
+}
 async function checkAccount(id){if(s.accountChecking)return;s.accountChecking=id;s.error='';render();try{const value=await bridge.tool('account_status',{id});if(value.login?.status!=='ready')throw Error('官方登录尚未完成，请完成登录后重试');message('账户已确认，可以设为默认');await load({refresh:true});if(bridge.embedded&&value.account?.profile_capture_required){try{await bridge.captureProfile('accounts',id);}catch(error){message('账户已确认；官网资料采集未完成');}}}catch(error){s.error=error.message;}finally{s.accountChecking=null;render();}}
 const NETWORKS={internal:['内网','server','cyan'],external:['外网','globe','blue']};
 function networkBadge(value){const info=NETWORKS[value];return info?`<span class="badge type-badge" data-tone="${info[2]}">${I(info[1])}${info[0]}</span>`:badge('网络待标注');}
@@ -619,7 +653,7 @@ function defaultAccountButton(account){
 }
 function defaultAccountMessage(result){
  return result?.applies_to==='all_sessions_current_default'&&result?.routing_ready===true
-  ?'默认账户已切换；已接入的会话从下一次请求生效，首次接入需重新启动 Codex'
+  ?'默认账户已切换，下一次通过工作台网关的模型请求将使用此账户。'
   :'默认账户已保存；账户路由未就绪，尚未在 Codex 中生效';
 }
 /** 仅在服务端确认保存后更新标记；错误保持原选择，过期读取不得覆盖结果。 */
@@ -728,7 +762,10 @@ function bind(){
  document.getElementById('protocol-source')?.addEventListener('click',()=>{const url=s.detail?.value?.api_contract?.source_url;if(typeof url==='string'&&url.startsWith('https://developers.openai.com/api/reference/'))bridge.openDocumentation(url).catch(e=>message(e.message));});
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{if(b.dataset.page===s.page)render();else pageChange(b.dataset.page);});
 document.querySelectorAll('[data-profile-id]').forEach(b=>b.onclick=()=>updateProfile(b.dataset.profileView,b.dataset.profileId));
-document.getElementById('retry')?.addEventListener('click',()=>{s.detail=null;load({refresh:true});});
+document.getElementById('retry')?.addEventListener('click',()=>{
+ if(s.page==='accounts'&&s.loginRetry&&s.error===s.loginRetry.message){createAccount(s.loginRetry.id);return;}
+ s.detail=null;load({refresh:true});
+});
 const query=document.getElementById('query');
 query?.addEventListener('compositionstart',()=>{clearTimeout(listSearchTimer);});
 query?.addEventListener('input',queueListSearch);

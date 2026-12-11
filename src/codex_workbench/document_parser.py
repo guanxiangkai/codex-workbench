@@ -98,8 +98,11 @@ class Client:
         manifest = {'files': [{'file_name': name, 'bytes': len(data), 'sha256sum': hashlib.sha256(data).hexdigest()}]}
         task = json.loads(self.request('POST', self.url.path, json.dumps(manifest).encode(), 'application/json'))
         item = task['files'][0]
-        upload = item['upload']
-        self.request('PUT', upload['url'], data, (upload.get('headers') or {}).get('Content-Type', 'application/octet-stream'))
+        upload = item.get('upload')
+        # The server omits the upload step when it already holds this SHA-256.
+        if upload is not None:
+            content_type = (upload.get('headers') or {}).get('Content-Type', 'application/octet-stream')
+            self.request('PUT', upload['url'], data, content_type)
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             result = json.loads(self.request('GET', self.url.path + '/' + quote(task['task_id'], safe='')))
@@ -125,7 +128,7 @@ def safe_suffix(name):
 
 
 def probe_pdf():
-    marker = 'Document parser verification'
+    marker = 'Document parser verification ' + secrets.token_hex(4)
     stream = f'BT /F1 16 Tf 48 720 Td ({marker}) Tj ET\n'.encode()
     objects = [b'<< /Type /Catalog /Pages 2 0 R >>',
                b'<< /Type /Pages /Count 1 /Kids [3 0 R] >>',

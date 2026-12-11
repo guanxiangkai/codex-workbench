@@ -2,6 +2,18 @@
 from copy import deepcopy
 
 PROFILES = {
+    'mineru_tasks_v1': {
+        'name': 'MinerU 文档解析 · Tasks', 'path': '/v1/tasks',
+        'source_url': 'https://github.com/opendatalab/MinerU',
+        'inputs': [('files', 'array', '必填', '声明文件后按返回地址上传，轮询任务状态')],
+        'outputs': [('files[].result_url', 'string', '完成时', '下载结果包，读取 Markdown')],
+    },
+    'mineru_file_parse': {
+        'name': 'MinerU 文档解析 · File Parse', 'path': '/file_parse',
+        'source_url': 'https://github.com/opendatalab/MinerU',
+        'inputs': [('files', 'multipart/form-data', '必填', '文档文件'), ('return_md', 'boolean', '可选', '请求 Markdown')],
+        'outputs': [('results', 'object', '成功时', '按文件名返回 md_content')],
+    },
     'openai_images': {
         'name': 'Images', 'path': '/v1/images/generations',
         'source_url': 'https://developers.openai.com/api/reference/resources/images/methods/generate',

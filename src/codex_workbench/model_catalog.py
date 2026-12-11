@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 from .model_contracts import PROFILES
+from .document_parser import document_service
 
 FIELDS={'id','name','service_name','model_type','base_url','model','model_source','credential_id','updated_at','network_scope','api_profile','provider_id','provider_name'}
 TYPES={'image_generation','video_generation','reasoning','multimodal','speech_to_text','text_to_speech','embedding','rerank'}
@@ -83,7 +84,9 @@ def _model(item):
     if provider_id is not None and (not isinstance(provider_id,str) or not PROVIDER_ID.fullmatch(provider_id) or not isinstance(provider_name,str) or not provider_name.strip() or len(provider_name)>512):raise ValueError('模型供应商信息无效')
     if item.get('network_scope') not in (None,'internal','external'):raise ValueError('模型网络范围无效')
     if item.get('api_profile') is not None and (not isinstance(item['api_profile'],str) or item['api_profile'] not in PROFILES):raise ValueError('模型接口协议无效')
+    if item.get('api_profile') in ('mineru_file_parse', 'mineru_tasks_v1') and not document_service(item):
+        raise ValueError('文档解析接口必须登记为内部多模态服务')
     endpoint=urlsplit(item['base_url'])
     if endpoint.scheme not in ('http','https') or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:raise ValueError('模型地址不能包含认证信息')
     if item.get('api_profile') and endpoint.path.rstrip('/')!=PROFILES[item['api_profile']]['path']:raise ValueError('模型协议与接口路径不匹配')
-    return {**item,'model':item.get('model') or '', 'source':'model_catalog','validation_status':'pending','last_checked_at':None,**({'configuration_status':'missing_credential'} if not item.get('credential_id') else {})}
+    return {**item,'model':item.get('model') or '', 'source':'model_catalog','validation_status':'pending','last_checked_at':None,**({'configuration_status':'missing_credential'} if not document_service(item) and not item.get('credential_id') else {})}

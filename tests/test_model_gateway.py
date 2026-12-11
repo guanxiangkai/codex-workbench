@@ -316,6 +316,30 @@ class GatewayTests(unittest.TestCase):
         with sqlite3.connect(path) as db:
             db.execute('DELETE FROM preferences')
         with self.assertRaises(GatewayError): WorkbenchAccounts(path)()
+        with sqlite3.connect(path) as db:
+            db.execute("INSERT INTO execution_accounts VALUES('current','desktop-a')")
+        self.assertEqual(WorkbenchAccounts(path)(), AccountTarget('current', 'desktop-a'))
+        with sqlite3.connect(path) as db:
+            db.execute("INSERT INTO preferences VALUES(1,NULL)")
+        self.assertEqual(WorkbenchAccounts(path)(), AccountTarget('current', 'desktop-a'))
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE preferences SET default_execution_account_id='missing'")
+        with self.assertRaises(GatewayError): WorkbenchAccounts(path)()
+
+    def test_upstream_503_reaches_client_before_retry_switches_to_b(self):
+        body = self.body()
+        self.reply_status = 503
+        self.assertEqual(self.request(body)[0], 503)
+        self.default = 'b'
+        self.reply_status = 200
+        self.assertEqual(self.request(body)[0], 200)
+        self.assertEqual([item[2] for item in self.seen], ['Bearer upstream-a', 'Bearer upstream-b'])
+
+    def test_workspace_bound_requests_never_change_identity(self):
+        for name in ('X-OpenAI-Account-Routing-Override', 'X-OpenAI-Actor-Authorization'):
+            self.assertEqual(self.error_code(self.request(self.body(), headers={name: 'fixture'})),
+                             'workspace_route_required')
+        self.assertEqual(self.seen, [])
 
     def test_client_disconnect_closes_silent_upstream(self):
         self.cancel_mode = True

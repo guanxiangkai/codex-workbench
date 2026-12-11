@@ -216,6 +216,8 @@ class AccountService:
         cached = self.cache.get(account_id)
         if login["status"] == "pending":
             return {"account": account, "usage": None, "login": login}
+        if login["status"] in ("failed", "expired", "cancelled") and not account.get("subject_id"):
+            return {"account": account, "usage": None, "login": {"status": login["status"]}}
         if not refresh and cached and time.monotonic() - cached["time"] < 90:
             return cached["value"]
         # 独立账户与当前账户一致：刷新失败不能复活旧的已登录状态。

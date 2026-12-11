@@ -6,7 +6,7 @@ const context={window,parent:window,INITIAL_PAGE:'accounts',READONLY_ICONS:JSON.
 vm.createContext(context);vm.runInContext(fs.readFileSync(new URL('../ui/readonly-primitives.js',import.meta.url),'utf8'),context);vm.runInContext(fs.readFileSync(new URL('../ui/readonly.js',import.meta.url),'utf8').replace('window.__workbenchReadonlyTest={','window.__workbenchReadonlyTest={navigation,setPage:value=>{s.page=value;},'),context);
 const h=window.__workbenchReadonlyTest;
 assert.equal(h.nativeUrl('javascript:alert(1)'),null);assert.equal(h.nativeUrl('codex://threads/id?token=secret'),null);assert.equal(h.nativeUrl('codex://threads/abc-123'),'codex://threads/abc-123');
-assert.equal(h.defaultAccountMessage({applies_to:'all_sessions_current_default',routing_ready:true}),'默认账户已切换；已接入的会话从下一次请求生效，首次接入需重新启动 Codex');
+assert.equal(h.defaultAccountMessage({applies_to:'all_sessions_current_default',routing_ready:true}),'默认账户已切换，下一次通过工作台网关的模型请求将使用此账户。');
 assert.match(h.defaultAccountMessage({applies_to:'all_sessions_current_default',routing_ready:false}),/账户路由未就绪/);
 const paidAccount={id:'paid',login_status:'ready',plan:'pro',subscription:{kind:'expires',date:'2030-01-31'},subscription_binding:'legacy-binding'};
 const paidCard=h.accountView({accounts:[paidAccount]});

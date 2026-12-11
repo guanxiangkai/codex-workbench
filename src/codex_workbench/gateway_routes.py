@@ -37,7 +37,7 @@ class AccountTarget:
 
 
 class WorkbenchAccounts:
-    """只读工作台原有账户及默认偏好；没有默认时拒绝，不猜测桌面账户。"""
+    """每次读取工作台偏好；未指定时使用已核验的当前登录账户。"""
 
     def __init__(self, path: Path):
         self.path = path
@@ -47,7 +47,7 @@ class WorkbenchAccounts:
             with connection(self.path) as db:
                 if account_id is None:
                     row = db.execute('SELECT default_execution_account_id FROM preferences WHERE singleton=1').fetchone()
-                    account_id = row[0] if row else None
+                    account_id = row[0] if row and row[0] is not None else 'current'
                 row = db.execute('SELECT id,subject_id FROM execution_accounts WHERE id=?', (account_id,)).fetchone()
         except (OSError, sqlite3.Error):
             raise GatewayError('account_catalog_unavailable', '无法读取账户配置', 503) from None

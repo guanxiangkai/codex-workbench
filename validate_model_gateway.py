@@ -32,8 +32,18 @@ async def probe(cli: Path) -> dict:
         home = root / 'home'; home.mkdir(mode=0o700)
         state = root / 'state'; state.mkdir()
         route_dir = root / 'routes'
-        model_a, model_b = LocalModel('A'), LocalModel('B')
         default = ['a']
+        retry = threading.Event()
+
+        def switch_during_failure(handler, identity, body):
+            if retry.is_set():
+                retry.clear()
+                default[0] = 'b'
+                handler.send_error(503)
+                return True
+            return False
+
+        model_a, model_b = LocalModel('A', respond=switch_during_failure), LocalModel('B')
         token = secrets.token_urlsafe(32)
         (home / 'config.toml').write_text('[model_providers.probe.http_headers]\nAuthorization = '
                                          + json.dumps('Bearer ' + token) + '\n')
@@ -82,6 +92,14 @@ async def probe(cli: Path) -> dict:
                 checks['legacy_resume_completed'] = await builtin.turn(old) == 'completed'
                 checks['legacy_resume_uses_gateway_default'] = (
                     model_a.calls == calls_before[0] and model_b.calls == calls_before[1] + 1
+                    and gateway.routes.lookup(old)['account_id'] == 'b')
+                default[0] = 'a'
+                retry.set()
+                before_retry = model_a.calls, model_b.calls
+                checks['same_turn_503_retry_completed'] = await builtin.turn(old) == 'completed'
+                checks['same_turn_503_retry_used_b'] = (
+                    not retry.is_set() and model_a.calls == before_retry[0] + 1
+                    and model_b.calls == before_retry[1] + 1
                     and gateway.routes.lookup(old)['account_id'] == 'b')
             return {'schema_version': 1, 'cli_sha256': file_digest(cli), 'checks': checks,
                     'verified_at': datetime.now(UTC).isoformat(),

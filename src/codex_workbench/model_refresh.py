@@ -16,6 +16,7 @@ from .model_catalog import registered_models
 from .model_discovery import discover, register_models, SOURCES
 from .model_observations import ModelObservations
 from .model_status import availability
+from .document_parser import ParseError, call as parse_document, document_service
 
 
 def _terminate(process):
@@ -58,6 +59,12 @@ class ProbeProcesses:
 def verify_one(model, resources_dir, data_dir, processes=None):
     """保险库将秘密直接送入验证子进程 stdin；父进程只接收固定结果字段。"""
     if model.get('validation_status') == 'paused':return 'paused'
+    if document_service(model):
+        try:
+            parse_document(model, data_dir)
+            return 'available'
+        except ParseError as exc:
+            return availability('failed', exc.code)
     reference = model.get('credential_id')
     if not reference:
         ModelObservations(data_dir).record(model, success=False, source='probe', error_code='credential_missing')
@@ -156,7 +163,7 @@ class ModelRefresh:
                     value['providers'][provider]={'state':'failed','error':'官方目录暂时无法读取，保留已有模型'}
                 update()
             models=[m for m in registered_models(self.resources_dir,self.data_dir)
-                    if m.get('provider_id') in SOURCES and m.get('validation_status') != 'paused']
+                    if (m.get('provider_id') in SOURCES or document_service(m)) and m.get('validation_status') != 'paused']
             update(state='validating',total=len(models))
             def provider_batch(provider):
                 for model in models:
@@ -171,7 +178,7 @@ class ModelRefresh:
                         self._save(value)
                     self.notify()
             with ThreadPoolExecutor(max_workers=2,thread_name_prefix='model-validation') as pool:
-                list(pool.map(provider_batch,SOURCES))
+                list(pool.map(provider_batch, sorted({m['provider_id'] for m in models})))
             update(state='interrupted' if self.stopping.is_set() else 'completed',running=False,
                    finished_at=datetime.now(timezone.utc).isoformat())
         except Exception:

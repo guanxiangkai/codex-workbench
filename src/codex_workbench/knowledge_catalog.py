@@ -5,6 +5,12 @@ import subprocess
 import time
 
 
+class KnowledgeSourceError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 class KnowledgeCatalog:
     """仅开放已存在 Scope 的目录，不创建或审核知识。"""
 
@@ -15,25 +21,25 @@ class KnowledgeCatalog:
     def _read(self, args, *, deadline=None):
         timeout = 20 if deadline is None else min(20, deadline - time.monotonic())
         if timeout <= 0:
-            raise ValueError("知识目录读取超时，请限定知识范围后重试")
-        if not self.command.is_file():
-            error = ValueError("知识源配置缺失：原个人知识只读 CLI 未安装；工作台暂不展示条目。Codex 项目知识请通过项目自身的 workspace knowledge 入口按 scope 读取，不能映射为工作台 global")
-            error.code = "knowledge_source_missing"
-            raise error
+            raise KnowledgeSourceError("knowledge_source_unavailable", "知识目录读取超时，请限定知识范围后重试")
         try:
             result = self.run([str(self.command), *args], text=True, capture_output=True, timeout=timeout)
-            if result.returncode or len(result.stdout.encode()) > 2 * 1024 * 1024:
-                error = ValueError("知识源暂时不可用：个人知识 CLI 返回失败；工作台暂不展示条目。请稍后重试或恢复原只读 CLI")
-                error.code = "knowledge_source_unavailable"
-                raise error
+        except FileNotFoundError:
+            raise KnowledgeSourceError("knowledge_source_missing",
+                "个人知识来源未配置。查询项目已有资料可在所属项目运行 Codex重构/工作区 context 项目ID，按 handoff 读取。") from None
+        except (OSError, subprocess.TimeoutExpired):
+            raise KnowledgeSourceError("knowledge_source_unavailable", "个人知识来源暂时不可用，请稍后重试") from None
+        if result.returncode:
+            raise KnowledgeSourceError("knowledge_source_unavailable", "个人知识来源返回失败，请稍后重试")
+        if len(result.stdout.encode()) > 2 * 1024 * 1024:
+            raise KnowledgeSourceError("knowledge_source_invalid", "个人知识目录超出大小上限")
+        try:
             records = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-            if any(not isinstance(record, dict) for record in records):
-                raise ValueError("知识目录格式无效")
-            return records
-        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-            error = ValueError("知识源响应无效：个人知识 CLI 未返回可验证目录；工作台暂不展示条目")
-            error.code = "knowledge_source_invalid"
-            raise error from None
+        except json.JSONDecodeError:
+            raise KnowledgeSourceError("knowledge_source_invalid", "个人知识目录格式无效") from None
+        if any(not isinstance(item, dict) for item in records):
+            raise KnowledgeSourceError("knowledge_source_invalid", "个人知识目录格式无效")
+        return records
 
     def scopes(self, *, deadline=None):
         return [

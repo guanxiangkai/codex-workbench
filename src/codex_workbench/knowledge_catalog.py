@@ -19,13 +19,16 @@ class KnowledgeCatalog:
         try:
             result = self.run([str(self.command), *args], text=True, capture_output=True, timeout=timeout)
             if result.returncode or len(result.stdout.encode()) > 2 * 1024 * 1024:
-                raise ValueError("知识来源暂时不可用")
+                raise ValueError(self._unavailable())
             records = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
             if any(not isinstance(record, dict) for record in records):
                 raise ValueError("知识目录格式无效")
             return records
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-            raise ValueError("知识来源暂时不可用") from None
+            raise ValueError(self._unavailable()) from None
+
+    def _unavailable(self):
+        return f"知识来源暂时不可用：个人知识 CLI 不存在或未返回有效结果，请恢复只读入口 {self.command}；未使用其他文件投影替代"
 
     def scopes(self, *, deadline=None):
         return [

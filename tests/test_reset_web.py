@@ -23,6 +23,7 @@ class WebReviews(unittest.TestCase):
         self.analysis = dict(collection={'batch_id':'abc'}, model_reviews=[], confidence=.85,
                              model='MiniMax-M4', summary='PRIVATE', predicted_reset_at='2099-12-12T00:00Z')
         self.save()
+        web.set_qianwen_consent(self.root, True)
         self.authorize(*web.ORDER[:3])
         routing = patch.object(web,'routes',return_value=list(web.ORDER))
         self.routes = routing.start()
@@ -95,7 +96,7 @@ class WebReviews(unittest.TestCase):
 
     def test_only_validated_channels_can_handle_real_material(self):
         self.authorize()
-        self.browser.side_effect=lambda channel,_: (ok() if channel=='qianwen-web' else
+        self.browser.side_effect=lambda channel,_,**kwargs: (ok() if channel=='qianwen-web' else
             dict(state='ok',sent=True,answer=dict(signal='none',summary='仅有历史估算')))
         enrolled=web.trial_channels(self.root,['qianwen-web','codex','kimi-web','kimi-web'])
         self.assertEqual({'qianwen-web':'invalid_answer','kimi-web':'ok'},enrolled)
@@ -121,6 +122,14 @@ class WebReviews(unittest.TestCase):
         self.assertEqual(0,web.supplement(self.root))
         self.routes.assert_not_called()
         self.browser.assert_not_called()
+
+    def test_consent_is_local_revocable_and_specific_to_qianwen(self):
+        self.assertTrue(web.has_consent(self.root,'qianwen-web'))
+        self.assertFalse(web.has_consent(self.root,'zhipu-web'))
+        web.set_qianwen_consent(self.root,False)
+        self.assertEqual('access_required',web.review(self.root,'qianwen-web','text','abc'))
+        self.browser.assert_not_called()
+        self.ledger.assert_not_called()
 
     def test_desktop_receipts_have_distinct_meanings(self):
         with patch.object(desktop.sys,'platform','darwin'), patch.object(desktop,'_banner') as banner, \

@@ -40,5 +40,6 @@
 使用捆绑 Python 运行 `scripts/check_reset_reminders.py`。不带参数时只读取到期提醒。
 
 - `--test` 用隔离的模拟数据尝试显示一次标有测试编号的真实桌面提醒，复查同一事件是否重复投递。不会修改实际额度和提醒台账。
+- 千问默认关闭。本人已阅读并同意千问用户协议和隐私政策后，可用 `--qianwen-public allow --trial qianwen-web` 单独启用本机公开重置短摘分析。使用 `--qianwen-public deny` 撤销。授权不涉及其他站点、登录或新协议确认。
 - `--trial zhipu-web kimi-web` 在本机用公开合成短摘分别验证已登记的网页。也可指定 `deepseek-web`、`qianwen-web`、`wenxin-web` 和 `doubao-web`。只有经当前路由授权、且在本机测试通过的通道会参与工作台后台分析。试验结果只记录在本机 `reset-web-status.json`，不参与重置判断。
 - `--brief` 返回公开短摘、批次、已用目录模型和缺少的判断数。兼容导入入口 `--review BATCH CHANNEL SIGNAL SUMMARY` 只接受匹配批次的网页结果。判断值限 `present`、`none`、`unknown`，过期或重复结果不增加票数。网页模型不能设置通知时间或分数。

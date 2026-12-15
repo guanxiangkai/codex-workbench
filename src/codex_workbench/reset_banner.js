@@ -10,7 +10,7 @@ function run(argv) {
                               area.origin.y + area.size.height - height - 16, width, height);
     const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(rect,128,2,false);
     panel.hidesOnDeactivate = false;
-    panel.ignoresMouseEvents = true;
+    panel.becomesKeyOnlyIfNeeded = true;
     panel.level = 25;
     panel.hasShadow = true;
     panel.collectionBehavior = 257;
@@ -30,6 +30,10 @@ function run(argv) {
     label('Codex 工作台  ·  额度提醒', $.NSFont.boldSystemFontOfSize(14),
           $.NSColor.colorWithSRGBRedGreenBlueAlpha(.48,.91,.81,1),82,24);
     label(argv[0], $.NSFont.systemFontOfSize(14), $.NSColor.whiteColor, 9, 70);
+    const dismiss = $.NSButton.buttonWithTitleTargetAction('知道了',panel,'orderOut:');
+    dismiss.frame = $.NSMakeRect(width - 95, 80, 80, 32);
+    dismiss.refusesFirstResponder = true;
+    view.addSubview(dismiss);
     panel.orderFrontRegardless;
     const wait = seconds => $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds));
     wait(.4);
@@ -37,6 +41,16 @@ function run(argv) {
     const key = Boolean(panel.isKeyWindow);
     const receipt = JSON.stringify({visible:visible, key:key}) + '\n';
     $.NSFileHandle.fileHandleWithStandardOutput.writeData($(receipt).dataUsingEncoding($.NSUTF8StringEncoding));
-    if (visible && !key) wait(12);
+    // Keep the panel alive independently of the client without taking keyboard focus.
+    if (visible && !key) {
+        const deadline = Date.now() + 60000;
+        while (panel.isVisible && Date.now() < deadline) {
+            const event = app.nextEventMatchingMaskUntilDateInModeDequeue(
+                0xffffffff, $.NSDate.dateWithTimeIntervalSinceNow(.2), $.NSDefaultRunLoopMode, true);
+            if (event && !event.isNil()) app.sendEvent(event);
+        }
+        const closed = panel.isVisible ? 'expired' : 'dismissed';
+        $.NSFileHandle.fileHandleWithStandardOutput.writeData($(closed+'\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
     panel.orderOut(null);
 }

@@ -43,7 +43,8 @@ def send_test():
     event.update(title='重置提醒测试 ' + marker, detail='模拟周额度恢复，真实额度未变。无需操作。')
     sent = []
     def transmit(body):
-        receipt = notify(body)
+        print('Test '+marker+' started. Waiting for dismissal or timeout.',file=sys.stderr,flush=True)
+        receipt = notify(body, wait=True)
         sent.append(marker)
         return receipt
     with tempfile.TemporaryDirectory(prefix='workbench-notice-') as root:

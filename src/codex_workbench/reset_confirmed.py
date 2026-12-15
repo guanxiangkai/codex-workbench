@@ -91,7 +91,7 @@ def recent(directory, now):
             and instant(x.get('expires')) and instant(x['expires']) > now]
 
 
-def _banner(text):
+def _banner(text, *, wait=False):
     """A non-key panel reports whether WindowServer marked it visible."""
     script = Path(__file__).with_name('reset_banner.js')
     process = subprocess.Popen(['/usr/bin/osascript','-l','JavaScript', str(script), text],
@@ -102,24 +102,32 @@ def _banner(text):
             if selector.select(4):
                 result = json.loads(process.stdout.readline(200))
                 if result.get('visible') is True and result.get('key') is False:
-                    # Reap the process without blocking quota reads while the panel is up.
-                    threading.Thread(target=process.wait, daemon=True).start()
-                    return True
+                    if wait:
+                        try:
+                            tail, _ = process.communicate(timeout=65)
+                            return 'dismissed' if tail.strip() == b'dismissed' else 'visible'
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                            return 'visible'
+                    # The service can resume quota reads while the panel is up.
+                    threading.Thread(target=process.communicate, daemon=True).start()
+                    return 'visible'
     except (ValueError, AttributeError, OSError):
         pass
-    finally:
-        process.stdout.close()
+    process.stdout.close()
     process.kill()
     process.wait()
     return False
 
 
-def notify(text):
+def notify(text, *, wait=False):
     if sys.platform != 'darwin':
         raise OSError('desktop_notifications_unavailable')
     try:
-        if _banner(text):
-            return 'visible'
+        presentation = _banner(text, wait=wait)
+        if presentation:
+            return presentation
     except (OSError, subprocess.SubprocessError):
         pass
     subprocess.run(['/usr/bin/osascript', '-e', 'on run argv', '-e',
@@ -149,7 +157,7 @@ def deliver(directory, items, now, *, send=None, claim=False):
             for item in due:
                 seen[item['event_id']] = {'level':item['level'], 'at':item.get('expires') or item['at'],
                                           'sent_at':now.isoformat(), 'channel':'desktop' if send else 'claimed'}
-                if receipt in ('visible','submitted'):
+                if receipt in ('visible','submitted','dismissed'):
                     seen[item['event_id']]['presentation'] = receipt
             save_file(path, seen)
         return messages

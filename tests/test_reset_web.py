@@ -134,7 +134,7 @@ class WebReviews(unittest.TestCase):
     def test_desktop_receipts_have_distinct_meanings(self):
         with patch.object(desktop.sys,'platform','darwin'), patch.object(desktop,'_banner') as banner, \
              patch.object(desktop.subprocess,'run') as os_notification:
-            banner.return_value=True
+            banner.return_value='visible'
             self.assertEqual('visible',desktop.notify('sample'))
             os_notification.assert_not_called()
             banner.return_value=False

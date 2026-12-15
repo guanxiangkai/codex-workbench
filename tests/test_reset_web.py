@@ -142,6 +142,16 @@ class WebReviews(unittest.TestCase):
         self.assertIn('2026-12-12',excerpts[0]['excerpt'])
         self.assertIn('概率预测',excerpts[1]['excerpt'])
 
+    def test_catalog_prompt_is_bounded_and_keeps_original_clock(self):
+        from codex_workbench.reset_channel import _public_request
+        raw = dict(now='2026-12-10T00:00:00Z', history=['PRIVATE'], extra='PRIVATE',
+                   evidence=[{'source':'codex_radar','references':['PRIVATE'],'excerpt':'PRIVATE'}],
+                   public_brief=[{'source':'codex_radar','excerpt':'重置预告 2026-12-16 10:00 UTC'}])
+        prompt = _public_request(raw)
+        self.assertIn('10:00 UTC',prompt['evidence'][0]['excerpt'])
+        self.assertNotIn('PRIVATE',str(prompt))
+        self.assertNotIn('account',str(prompt))
+
     def test_desktop_receipts_have_distinct_meanings(self):
         with patch.object(desktop.sys,'platform','darwin'), patch.object(desktop,'_banner') as banner, \
              patch.object(desktop.subprocess,'run') as os_notification:

@@ -968,7 +968,10 @@ class ResetAnalyzer:
         successful = [item for item in evidence if item.text and not item.error]
         historical_events = public_history_events(
             [dict(source=item.source, url=item.url, text=item.text, error=item.error) for item in evidence], now)
+        from .reset_batch import public_brief
         request = {"now": now.isoformat(), "history": self.history[-30:],
+                   "public_brief": public_brief([dict(source=item.source, text=item.text,
+                                        original_verified=item.original_verified) for item in successful]),
                    "historical_events": historical_events,
                    "evidence": [dict(item.as_dict(), excerpt=_model_evidence_excerpt(item.text or ""))
                                 for item in sorted(successful, key=lambda e: (not e.source.startswith(

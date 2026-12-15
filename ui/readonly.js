@@ -426,16 +426,48 @@ function resetCountdown(value,now=Date.now()){
  const unit=remaining>=86400000?[86400000,'天']:remaining>=3600000?[3600000,'小时']:[60000,'分钟'];
  return `${Math.floor(remaining/unit[0])} ${unit[1]}后`;
 }
-function resetPredictionTime(value,now){
+function resetPredictionTime(value,now,announced=false){
  const at=timestamp(value);if(at===null)return '尚无具体节点';
- return `<time data-reset-at="${at}" datetime="${new Date(at).toISOString()}" title="${E(fmtResetDate(at/1000,true))}">${resetCountdown(at,now)}</time>`;
+ const label=announced&&at<=now?'预告时间已到，等待完成确认':resetCountdown(at,now);
+ const time=`<time data-reset-at="${at}"${announced?' data-reset-announced="true"':''} datetime="${new Date(at).toISOString()}" title="${E(fmtResetDate(at/1000,true))}">${label}</time>`;
+ return announced?`${E(fmtResetDate(at/1000,true))} 前（北京时间）<br>${time}`:time;
 }
 function updateResetCountdown(){
  clearTimeout(resetCountdownTimer);resetCountdownTimer=null;
  if(!root||document.hidden||s.page!=='accounts'||s.detail)return;
  const times=document.querySelectorAll('.reset-analysis [data-reset-at]');
- const now=Date.now();times.forEach(el=>{el.textContent=resetCountdown(Number(el.dataset.resetAt),now);});
+ const now=Date.now();times.forEach(el=>{el.textContent=el.dataset.resetAnnounced&&Number(el.dataset.resetAt)<=now?'预告时间已到，等待完成确认':resetCountdown(Number(el.dataset.resetAt),now);});
  if(times.length)resetCountdownTimer=setTimeout(updateResetCountdown,60000);
+}
+function resetReminderView(data={}){
+ const a=data.reset_analysis||{}, c=a.collection, items=A(data.reset_reminders?.items);
+ if(!c&&!items.length&&!a.model_reviews)return '';
+ const reports=A(a.model_reviews).filter(Boolean);
+ const votes={present:'发现预告',none:'未见预告',unknown:'尚未确认'};
+ const grouped=new Map();
+ for(const r of reports){
+  const key=r.status==='ok'?r.model:r.summary;
+  const previous=grouped.get(key);
+  grouped.set(key,previous?{...r,model:previous.model+'、'+r.model}:r);
+ }
+ const reviews=[...grouped.values()].sort((x,y)=>Number(y.status==='ok')-Number(x.status==='ok')).map(r=>`<li><strong>${E(String(r.model||'模型'))} · ${r.status==='ok'?E(votes[r.signal]||'待确认'):'不可用'}</strong><span>${E(String(r.summary||'暂无判断'))}</span></li>`).join('');
+ const collected=c?`${Number(c.available)||0} / ${Number(c.total)||7} 个固定来源 · ${E(fmtResetDate(c.observed_at,true))}`:'等待采集';
+ const successful=reports.filter(r=>r.status==='ok').map(r=>r.model);
+ const modelText=successful.length?successful.join('、'):a.model|| (a.model_status==='unavailable'?'主模型暂不可用，等待复核':'仅根据来源与历史估计');
+ const rows=items.map(item=>`<li data-level="${item.level==='urgent'?'urgent':'early'}"><strong>${E(String(item.title||'额度提醒'))} · ${E(fmtResetDate(item.at,true))}</strong><span>${E(String(item.detail||''))}</span></li>`).join('');
+ return `<section class="reset-steps" aria-label="重置预测三步">
+ <div class="reset-step"><strong>1 收集资料</strong><span>${collected}</span>${resetEvidenceView(a)}</div>
+ <div class="reset-step"><strong>2 AI 分析</strong><span>${E(modelText)}</span><span>${E(a.consensus||'等待分析结果')}</span><details><summary>模型判断对比${a.model_conflict?' · 结论有分歧':''}</summary><ul>${reviews||'<li>尚无模型结果</li>'}</ul><small>优先使用 MiniMax。模型意见不增加信源数量。</small></details></div>
+ <div class="reset-step reset-step-reminder"><strong>3 重置提醒</strong><span>${items.length?`当前有 ${items.length} 条提醒`:'当前没有到期提醒'}</span><details><summary>查看提醒规则</summary><p>官方读数显示周额度恢复、新增重置券，或查到已执行的明确原帖时，立即提醒。无需等待模型意见。</p><p>周额度剩余至少 10% 或重置券即将到期，提前 24 小时和 3 小时提醒。</p><p>人工重置须有明确时间。第三方预告还需两个模型确认。证据分达到 55% 提前 12 小时提醒一次，达到 80% 提前 24 小时和 3 小时提醒。历史估计或来源冲突时暂停提醒。</p></details></div>
+ ${rows?`<ul class="reset-due">${rows}</ul>`:''}</section>`;
+}
+function resetEvidenceView(value){
+ const allowed=/^https:\/\/(?:www\.)?(?:x\.com|openai\.com|codex-resets\.com|codexradar\.com|codexreset\.today|codex\.gussuriworks\.com|codexreset\.live|t\.me)\//i;
+ const names={thsottiaux:'X · Tibo 动态',codex_resets:'Codex Resets',codex_radar:'Codex Radar',codex_x_archive:'X · 公开存档',reset_alerts_telegram:'Telegram · Reset Alerts',codex_reset_today:'Codex Reset Today',codex_observatory:'Codex Observatory'};
+ const label=x=>names[x.source]||(/^thsottiaux_post_/.test(x.source)?'X · 原帖 '+String(x.source).slice(-5):'关联消息');
+ const labels={no_relevant_evidence:'未取得相关正文',source_unavailable:'来源暂不可用',response_too_large:'来源内容过大',redirect_not_allowed:'跳转已拦截'};
+ const rows=A(value.evidence).filter(x=>allowed.test(String(x?.url||''))).slice(0,14).map(x=>`<li>${x.error?`<span>${E(label(x))}：${E(labels[x.error]||'采集失败')}</span>`:`<a href="${E(x.url)}" target="_blank" rel="noopener noreferrer">${E(label(x))}</a>`}</li>`).join('');
+ return rows?`<details class="reset-analysis-evidence"><summary>查看来源与采集状态</summary><ul>${rows}</ul></details>`:'';
 }
 function resetAnalysisView(analysis,now=Date.now()){
  const value=analysis&&typeof analysis==='object'?analysis:{};
@@ -446,10 +478,28 @@ function resetAnalysisView(analysis,now=Date.now()){
  const bounded=n=>Math.round(Math.max(0,Math.min(1,n))*100)+'%';
  const predicted=!unavailable&&value.predicted_reset_window&&typeof value.predicted_reset_window==='object'?value.predicted_reset_window:null;
  const point=unavailable?null:value.predicted_reset_at;
- const range=predicted?.start&&predicted?.end?`${resetPredictionTime(predicted.start,now)} 至 ${resetPredictionTime(predicted.end,now)}`:point?resetPredictionTime(point,now):'尚无具体节点';
+ const announced=!unavailable&&['scheduled','awaiting_confirmation'].includes(value.announcement_state)&&timestamp(point)!==null;
+ const announcementUrl=announced&&/^https:\/\/x\.com\/thsottiaux\/status\/\d+$/.test(value.announcement_url||'')?value.announcement_url:null;
+ const range=announced?resetPredictionTime(point,now,true):predicted?.start&&predicted?.end?`${resetPredictionTime(predicted.start,now)} 至 ${resetPredictionTime(predicted.end,now)}`:point?resetPredictionTime(point,now):'尚无具体节点';
+ const historical=value.historical_prediction;
+ const historyStart=timestamp(historical?.window?.start),historyEnd=timestamp(historical?.window?.end);
+ const showHistory=!unavailable&&!(signal==='present'&&(point||predicted))&&historical?.category==='historical_estimate'&&historical.confidence_kind==='historical_reference'&&historical.confidence_label==='low'&&Number.isInteger(historical.sample_count)&&historical.sample_count>=5&&historyStart!==null&&historyEnd!==null&&historyStart<=historyEnd&&historyEnd>now;
+ const historyDate=at=>new Date(at).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
+ const historyRange=showHistory?`${historyDate(historyStart)} 至 ${historyDate(historyEnd)}（历史估计）`:'';
  const rawSummary=typeof value.summary==='string'?value.summary.trim():'';
- const summary=unavailable||rawSummary==='待更新'?'':rawSummary||(signal==='none'?'当前没有重置信号。':signal==='present'?'检测到近期重置信号，预计时间仅作参考。':'暂无足够数据确认重置信号。');
- return `<section class="reset-analysis" data-signal="${E(signal)}" aria-label="重置分析"><div class="reset-analysis-heading"><div class="reset-analysis-time"><span>预计重置时间</span><strong>${signal==='present'&&!unavailable?range:signal==='none'&&!unavailable?'无':'未确定'}</strong></div>${confidence===null?badge('置信度未提供','muted'):badge(`置信度 ${bounded(confidence)}`,confidence>=.7?'green':'muted')}</div>${summary?`<div class="reset-analysis-summary"><span>分析摘要</span><strong>${E(summary)}</strong></div>`:''}<small class="reset-analysis-meta">${value.observed_at?`更新时间：${E(fmtResetDate(value.observed_at))}`:'更新时间未提供'}</small></section>`;
+ const summary=showHistory?`${typeof historical.basis==='string'?historical.basis:'根据公开公告历史估计；低置信，不代表官方承诺。'}`:unavailable||rawSummary==='待更新'?'':rawSummary||(signal==='none'?'当前没有重置信号。':signal==='present'?'检测到近期重置信号，预计时间仅作参考。':'暂无足够数据确认重置信号。');
+ const confidenceBadge=showHistory?badge('低置信 · 历史推测','muted'):announced?badge('已有明确预告','green'):confidence===null?badge('置信度未提供','muted'):badge(`证据置信度 ${bounded(confidence)}`,confidence>=.8?'green':'muted');
+ const b=value.confidence_breakdown&&typeof value.confidence_breakdown==='object'?value.confidence_breakdown:null;
+ const safeInt=x=>x!=null&&Number.isSafeInteger(Number(x))?Math.max(0,Number(x)):'未提供';
+ const coverage=b?.coverage!=null&&Number.isFinite(Number(b.coverage))?Math.round(Math.max(0,Math.min(1,Number(b.coverage)))*100)+'%':'未提供';
+ const precision=b?.time_precision!=null&&Number.isFinite(Number(b.time_precision))?Math.round(Math.max(0,Math.min(1,Number(b.time_precision)))*100)+'%':'未提供';
+ const histBack=historical?.backtest&&Number.isFinite(Number(historical.backtest.hits))&&Number(historical.backtest.total)>0?`${safeInt(historical.backtest.hits)}/${safeInt(historical.backtest.total)}（${Math.round(Math.max(0,Math.min(1,Number(historical.backtest.total)?Number(historical.backtest.hits)/Number(historical.backtest.total):0))*100)}%）`:'未提供';
+ const forecast=Number.isFinite(value.external_24h?.percent)&&!unavailable?`<span>第三方估算 · 未来 24 小时 ${Math.round(value.external_24h.percent)}%</span>`:'';
+ const advice=value.announcement_state==='awaiting_confirmation'&&!unavailable?'预告时间已到，等待实际确认':unavailable?'资料已过期，暂停预测提醒':value.model_conflict&&b?.conflict?'模型意见有分歧，暂停预测提醒':b?.conflict?'来源时间有冲突，暂停预测提醒':value.review_pending?'等待两份模型判断，暂停预测提醒':confidence===null||confidence<.55?'仅供参考，等待明确预告':confidence>=.8?'提前 24 小时和 3 小时提醒':'提前 12 小时提醒一次';
+ const context=`<div class="reset-guidance"><span>${advice}</span>${forecast}</div>`;
+ const details=b||historical||value.model?`<details class="reset-analysis-details"><summary>查看评分与历史回测</summary><div class="reset-analysis-grid"><div><span>独立预测来源</span><strong>${safeInt(b?.independent_sources)}</strong><small>${b?.conflict?'来源存在冲突':'去重后统计'}</small></div><div><span>覆盖率 / 时间精度</span><strong>${coverage} / ${precision}</strong><small>证据分不代表发生概率</small></div><div><span>历史回测</span><strong>${E(histBack)}</strong><small>${E(String(value.model||'仅用公开资料和规则'))}</small></div></div></details>`:'';
+ const historySource=showHistory&&historical.source_url==='https://codex-resets.com/zh-CN'?' · <a href="https://codex-resets.com/zh-CN" target="_blank" rel="noopener noreferrer">公开历史依据</a>':'';
+ return `<section class="reset-analysis" data-signal="${E(signal)}" data-forecast-kind="${showHistory?'historical_estimate':'public_forecast'}" aria-label="重置分析"><div class="reset-analysis-heading"><div class="reset-analysis-time"><span>${showHistory?'历史额度估计':announced?'重置预告':'预计重置时间'}</span><strong>${showHistory?E(historyRange):signal==='present'&&!unavailable?range:signal==='none'&&!unavailable?'无':'未确定'}</strong></div>${confidenceBadge}</div>${summary?`<div class="reset-analysis-summary"><span>分析摘要</span><strong>${E(summary)}</strong></div>`:''}${context}${details}<small class="reset-analysis-meta">${value.observed_at?`更新时间：${E(fmtResetDate(value.observed_at))}`:'更新时间未提供'}${announcementUrl?` · <a href="${E(announcementUrl)}" target="_blank" rel="noopener noreferrer">查看公告</a>`:''}${historySource}</small></section>`;
 }
 function codexSubscriptionMarkup(account){
  if(String(account.plan||'').trim().toLowerCase()==='free')return '';
@@ -463,7 +513,7 @@ function codexSubscriptionMarkup(account){
 function accountView(data=s.data){
  const accounts=A(data.accounts); const items=orderedAccounts(findText(accounts.filter(a=>a.is_current||!['not_logged_in','unconfirmed'].includes(a.login_status)),s.query,['display_name','username','name','email']));
  const analysis=data.reset_analysis||data.resetAnalysis||accounts.map(a=>a.reset_analysis).find(Boolean);
- return `${toolbar(search(),usageRefreshButton(),listCount(items,'个账户'))}${analysis&&!s.query.trim()?resetAnalysisView(analysis):''}<div class="account-grid">${items.map(a=>{
+ return `${toolbar(search(),usageRefreshButton(),listCount(items,'个账户'))}${!s.query.trim()?resetReminderView({...data,reset_analysis:analysis}):''}${analysis&&!s.query.trim()?resetAnalysisView(analysis):''}<div class="account-grid">${items.map(a=>{
   const percent=num(a.remaining_percent);
   const status={ready:'',unconfirmed:'待确认',not_logged_in:'未登录',identity_mismatch:'身份待确认',unavailable:a.email?'':'暂未读取'}[a.login_status]??'未读取';
   const accountActions=a.login_status==='ready'?'':`${a.is_current||a.login_status==='unconfirmed'?'':`<button class="soft" data-account-login="${E(a.id)}" ${s.accountChecking?'disabled':''}>${a.login_status==='not_logged_in'?'登录':'重新登录'}</button>`}<button class="soft" data-account-status="${E(a.id)}" ${s.accountChecking?'disabled':''}>${s.accountChecking===a.id?'确认中…':'确认登录'}</button>`;

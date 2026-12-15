@@ -24,7 +24,7 @@ DEFAULT_SCHEDULE = {
         "codex": {"interval_seconds": 900, "phase_seconds": 0},
         "bigmodel": {"interval_seconds": 900, "phase_seconds": 300},
         "minimax": {"interval_seconds": 900, "phase_seconds": 600},
-        "manual_reset": {"interval_seconds": 3600, "phase_seconds": 720},
+        "manual_reset": {"interval_seconds": 1800, "phase_seconds": 720},
     },
     "views": {
         "accounts": {"active_seconds": 60, "idle_seconds": 300},

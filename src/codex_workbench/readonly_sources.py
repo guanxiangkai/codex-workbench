@@ -255,7 +255,7 @@ class NativeRead:
                     identity=self.identity(rpc)
                     if not isinstance(identity,dict) or identity.get('type')!='chatgpt':
                         self.account_snapshots.invalidate(a)
-                        item={k:v for k,v in item.items() if k not in ('email','plan','name','name_source','remaining_percent','resets_at','reset_cards','observed_at')}
+                        item={k:v for k,v in item.items() if k not in ('email','plan','name','name_source','remaining_percent','resets_at','reset_cards','observed_at','usage_windows','rate_limit_reset_credits')}
                         item['login_status']='not_logged_in';result.append(item);continue
                     if a.get('expected_email') and str(identity.get('email') or '').casefold()!=a['expected_email'].casefold():
                         self.account_snapshots.invalidate(a)
@@ -295,6 +295,16 @@ class NativeRead:
                     # 新隔离目录已完成官方登录但尚未由 account_status 登记主体时，
                     # 不能显示为可设默认；保留官方资料，提示用户完成确认步骤。
                     status = 'unconfirmed' if not is_current and not a.get('subject_id') else 'ready'
+                    if normalized.get('identityMatch'):
+                        item['usage_windows'] = normalized.get('limits', {}).get('codex')
+                        # Only the status and expiry are needed for reminders.
+                        credits = usage.get('rateLimitResetCredits')
+                        credit_rows = credits.get('credits') if isinstance(credits,dict) else None
+                        item['rate_limit_reset_credits'] = {'available_count': normalized.get('resetCredits'), 'credits': [
+                            {'status': 'available', 'expires_at': row.get('expiresAt')}
+                            for row in (credit_rows if isinstance(credit_rows,list) else [])
+                            if isinstance(row,dict) and row.get('status') == 'available'
+                            and type(row.get('expiresAt')) in (str,int,float)]}
                     item.update(email=identity.get('email'),plan=identity.get('planType'),login_status=status,
                                 remaining_percent=max(0,min(100,100-percent)) if percent is not None else None,
                                 resets_at=number(window.get('resetsAt')) if window else None,reset_cards=normalized.get('resetCredits'))

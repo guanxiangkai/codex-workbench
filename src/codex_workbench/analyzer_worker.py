@@ -22,6 +22,8 @@ class ResetAnalysisWorker:
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self.cache_path = cache_path
+        if cache_path and isinstance(analyzer, ResetAnalyzer):
+            analyzer.batch_directory = cache_path.parent
         self.interval = interval
         self._result = None
         self._next_attempt = 0.0

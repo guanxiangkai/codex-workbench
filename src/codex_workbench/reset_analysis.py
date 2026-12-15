@@ -27,6 +27,9 @@ from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 from zoneinfo import ZoneInfo
 
+from .reset_feeds import EXTRA_SOURCES, extract_feed
+from .reset_history import estimate_history, public_history_events
+
 
 MAX_BODY = 2 * 1024 * 1024
 DEFAULT_TIMEOUT = 10.0
@@ -34,12 +37,11 @@ DEFAULT_SOURCES = (
     ("thsottiaux", "https://x.com/thsottiaux/with_replies"),
     ("codex_resets", "https://codex-resets.com/zh-CN"),
     ("codex_radar", "https://codexradar.com/"),
-)
+) + EXTRA_SOURCES
+EXTRA_IDS = {name for name, _ in EXTRA_SOURCES}
 ALLOWED_HOSTS = frozenset({"openai.com", "www.openai.com", "x.com", "www.x.com",
-                           "codex-resets.com", "www.codex-resets.com", "codexradar.com", "www.codexradar.com"})
+                           "codex-resets.com", "www.codex-resets.com", "codexradar.com", "www.codexradar.com"}) | frozenset(urlsplit(url).hostname for _, url in EXTRA_SOURCES)
 STATUSES = frozenset({"reset", "likely_reset", "not_reset", "uncertain"})
-
-
 class ResetAnalyzerClient(Protocol):
     """已登记 GLM/MiniMax 客户端的最小注入契约。"""
 
@@ -100,13 +102,14 @@ class RegisteredModelClient:
         if not isinstance(instruction, str) or not isinstance(evidence, list):
             raise ValueError("request_invalid")
         evidence = [dict(item, excerpt=str(item.get('excerpt') or '').encode('utf-8')[:3800].decode('utf-8', 'ignore'),
-                         references=item.get('references', [])[:5]) for item in evidence[:8]]
+                         references=item.get('references', [])[:5]) for item in evidence[:12]]
         prompt = json.dumps({"now": request.get("now"), "evidence": evidence,
                              "history": request.get("history", [])[-5:]}, ensure_ascii=False, separators=(",", ":"))
         messages = [
             {"role": "system", "content": instruction},
             {"role": "user", "content": prompt},
         ]
+        self.reviews = []
         last_error: Exception | None = None
         for model in self.models:
             if model.get("validation_status") not in (None, "verified"):
@@ -117,8 +120,12 @@ class RegisteredModelClient:
                 if parsed is None:
                     raise ValueError("response_invalid")
                 self.model_name = str(model.get("name") or model.get("id") or "推理模型")
+                self.reviews.append(dict(model=self.model_name, status='ok', signal=parsed.get('signal'),
+                                         summary=str(parsed.get('summary') or '')[:140]))
                 return parsed
             except Exception as exc:  # 不把供应商错误或响应内容带到工作台
+                self.reviews.append(dict(model=model.get('name') or model.get('model'), status='unavailable',
+                                         signal='unknown', summary='本轮未取得有效结果'))
                 last_error = exc
         raise last_error or ValueError("model_unavailable")
 
@@ -172,6 +179,7 @@ class SourceEvidence:
     text: str | None = None
     error: str | None = None
     references: tuple[str, ...] = ()
+    original_verified: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         result = {"source": self.source, "url": self.url, "observed_at": self.observed_at}
@@ -195,6 +203,8 @@ def _reported_posts(evidence: list[SourceEvidence]) -> list[SourceEvidence]:
             end = links[index + 1].start() if index + 1 < len(links) else len(item.text)
             text = item.text[link.start():end].strip()
             # The dated card, original-language text and its link must remain together.
+            if '无重置信号' in text and not re.search(r'resets?\s+coming\s+next\s+week', text, re.I):
+                continue
             if not re.search(r'直接信号|resets?\s+coming\s+next\s+week', text, re.I):
                 continue
             posts.append(SourceEvidence('codex_radar_post_' + link[0].rsplit('/', 1)[1],
@@ -285,15 +295,36 @@ class PublicSourceFetcher:
                 final_url = getattr(response, "geturl", lambda: url)()
                 if not _safe_url(final_url):
                     return SourceEvidence(source, url, observed, error="redirect_not_allowed")
-                body = response.read(self.max_body + 1)
-                if len(body) > self.max_body:
+                # Radar sends large embedded page state. Keep a separate bounded ceiling.
+                limit = 8 * 1024 * 1024 if source == "codex_radar" and self.max_body == MAX_BODY else self.max_body
+                if urlsplit(final_url).hostname.removeprefix("www.") != urlsplit(url).hostname.removeprefix("www."):
+                    return SourceEvidence(source, url, observed, error="redirect_not_allowed")
+                body = response.read(limit + 1)
+                if len(body) > limit:
                     return SourceEvidence(source, url, observed, error="response_too_large")
+                if source in EXTRA_IDS:
+                    text = extract_feed(source, body.decode("utf-8", "replace"))
+                    if not text:
+                        return SourceEvidence(source, final_url, observed, error="no_relevant_evidence")
+                    refs = dict.fromkeys(re.findall(r"https://x\.com/thsottiaux/status/\d+", text))
+                    return SourceEvidence(source, final_url, observed, text=text, references=tuple(refs)[:12])
                 parser = PublicText()
                 parser.feed(body.decode("utf-8", "replace"))
                 text = parser.excerpt()
-                if len(text) < 80 or re.search(r"enable javascript|just a moment|请启用javascript", text[:200], re.I):
+                original_verified = False
+                if source.startswith("thsottiaux_post_"):
+                    # Replies visible under a post are not the author's statement.
+                    first = re.search(r'Tibo on X: [“"](.+?)[”"] / X', text, re.S)
+                    if first:
+                        text = first.group(1)
+                        original_verified = True
+                    elif re.search(r'/ X|Replying to|Replies|Show more replies', text):
+                        return SourceEvidence(source, url, observed, error="author_not_verified")
+                if source.startswith("thsottiaux") and not re.search(r"\b(?:codex|resets?|banked)\b|额度|重置", text, re.I):
+                    return SourceEvidence(source, url, observed, error="no_relevant_evidence")
+                if len(text) < (10 if source.startswith("thsottiaux_post_") else 80) or re.search(r"enable javascript|just a moment|请启用javascript", text[:200], re.I):
                     return SourceEvidence(source, url, observed, error="source_unavailable")
-                return SourceEvidence(source, final_url, observed, text=text, references=tuple(parser.references[:20]))
+                return SourceEvidence(source, final_url, observed, text=text, original_verified=original_verified, references=tuple(sorted(parser.references, key=lambda u: int(u.rsplit("/", 1)[-1]), reverse=True)[:20]))
             finally:
                 close = getattr(response, "close", None)
                 if close:
@@ -498,6 +529,16 @@ def _validated_predictions(result: Mapping[str, Any], successful: list[SourceEvi
         window = _reset_window(raw_window, now)
         relative = re.search(r'next\s+week|下周', quote + ' ' + basis, re.I)
         deadline = bool(re.search(r'(?:before|截止|之前|\d{1,2}月\d{1,2}日.{0,30}?前)', quote + ' ' + basis, re.I))
+        if item.source in EXTRA_IDS:
+            # A published timestamp, historical event or rolling probability
+            # is not a future reset. Never infer a deadline from those clocks.
+            matching_lines = [line for line in item.text.splitlines()
+                              if normalized_quote in re.sub(r'\s+', ' ', line).casefold()]
+            if len(matching_lines) != 1 or re.search(
+                    r"历史|概率预测|已过期|赠送重置卡|社区报告|banked|已到账", matching_lines[0], re.I):
+                continue
+            if not re.search(r"预计|截止|预告|窗口结束|before|will|tomorrow|coming|expected|scheduled", quote, re.I):
+                continue
         if relative:
             window = _next_week_window(item, now)
             point = None
@@ -505,8 +546,18 @@ def _validated_predictions(result: Mapping[str, Any], successful: list[SourceEvi
             # A deadline is one qualified node. Never invent its start from the refresh clock.
             point = point or (window['end'] if window else None)
             window = None
-        if point and datetime.fromisoformat(point) <= now:
-            point = None
+        # A scheduled announcement remains actionable for a bounded grace
+        # period after its deadline.  The deadline is evidence that a reset
+        # was announced, not proof that execution completed at that instant.
+        scheduled_direct = any(prediction is value and value.get('announcement_state')
+                               for value in direct)
+        announcement_state = None
+        if point:
+            elapsed = (now - datetime.fromisoformat(point)).total_seconds()
+            if elapsed < -45 * 86400 or elapsed > 24 * 3600 or (elapsed >= 0 and not scheduled_direct):
+                point = None
+            elif scheduled_direct:
+                announcement_state = 'awaiting_confirmation' if elapsed >= 0 else 'scheduled'
         if bool(point) == bool(window):
             continue
         raw_dates = ([raw_point] if isinstance(raw_point, str)
@@ -527,9 +578,34 @@ def _validated_predictions(result: Mapping[str, Any], successful: list[SourceEvi
                      'independence_key': _prediction_independence_key(item),
                      'quality': PREDICTION_QUALITY[category],
                      'source_timezone': zone_name, 'timezone_estimated': zone is None}
+        if announcement_state and item.source == 'codex_resets' and '已安排重置' in quote:
+            candidate['announcement_state'] = announcement_state
+        if (isinstance(prediction.get('announcement_url'), str)
+                and prediction['announcement_url'] in item.references
+                and re.fullmatch(r'https://x\.com/thsottiaux/status/\d+', prediction['announcement_url'])):
+            candidate['announcement_url'] = prediction['announcement_url']
+        # A roll-up may cite multiple posts. Group by the original attached to
+        # this particular quote, never by the entire archive's first link.
+        related = [line for line in (item.text or "").splitlines() if normalized_quote in
+                   re.sub(r"\s+", " ", line).casefold()]
+        originals = set(re.findall(r"https://x\.com/(?:thsottiaux|i)/status/(\d+)", "\n".join(related)))
+        if candidate.get('announcement_url'):
+            originals = {candidate['announcement_url'].rsplit('/', 1)[-1]}
+        if len(originals) == 1:
+            candidate['independence_key'] = 'x-post:https://x.com/thsottiaux/status/' + next(iter(originals))
         if len(item.references) == 1:
             candidate['primary_post_url'] = item.references[0]
         if point:
+            raw_clock = raw_point or (raw_window.get('end') if isinstance(raw_window, Mapping) else None)
+            stamp = datetime.fromisoformat(raw_clock.replace('Z', '+00:00')) if _reset_time(raw_clock) else None
+            timed = bool(stamp and re.search(rf'(?<!\d)0?{stamp.hour}:{stamp.minute:02d}(?!\d)', quote))
+            exact_iso = bool(stamp and 'T' in raw_clock and (
+                raw_clock in quote or stamp.utcoffset() == timedelta(0)
+                and re.search(rf"{stamp:%Y-%m-%dT%H:%M}(?::00)?Z", quote)))
+            candidate['clock_verified'] = bool(timed and (zone or exact_iso)
+                                               and category != 'historical_estimate'
+                                               and re.search(r'reset|重置|额度|预计在', quote, re.I)
+                                               and not re.search(r"banked|重置券|重置卡|赠卡|预存", quote, re.I))
             candidate['time_kind'] = 'deadline' if deadline else 'point'
             candidate['predicted_reset_at'] = point
             candidate['start'] = point
@@ -548,12 +624,33 @@ def _direct_predictions(evidence: list[SourceEvidence], now: datetime) -> list[d
     predictions = []
     for item in evidence:
         text = item.text or ''
+        if item.original_verified and item.source.startswith('thsottiaux_post_'):
+            # A narrow, unambiguous UTC announcement works even while the models are unavailable.
+            match = re.fullmatch(
+                r"(?:codex (?:usage |rate )?limits will reset|we will reset codex (?:usage |rate )?limits|codex reset)"
+                r" (at|before|by) (\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::00)?(?: UTC|Z)[.!]*",
+                ' '.join(text.split()), re.I)
+            if match:
+                deadline = _reset_time(f'{match[2]}T{match[3]}:00+00:00')
+                if deadline and now < datetime.fromisoformat(deadline) <= now + timedelta(days=7):
+                    predictions.append(dict(source_id=item.source, category='official_announcement',
+                                            quote=match[0], basis='明确 UTC 时刻' if match[1].lower() == 'at' else '截止',
+                                            predicted_reset_at=deadline))
         if item.source == 'codex_resets':
             match = re.search(
                 r'预计在\s*(?:(?P<year>\d{4})\s*年\s*)?(?P<month>\d{1,2})\s*月\s*'
                 r'(?P<day>\d{1,2})\s*日(?:\s*(?:周|星期)[一二三四五六日天])?\s*'
                 r'(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*'
                 r'(?P<zone>北京时间|UTC(?:\s*[+-]\d{1,2}(?::?\d{2})?)?|PDT|PST|EDT|EST|PT|ET)\s*前', text, re.I)
+            # The live feed uses a different, explicit scheduled form:
+            # "已安排重置 ... 最晚 10月22日 ... 17:00 UTC".
+            scheduled = re.search(
+                r'已安排重置.{0,120}?最晚\s*(?:(?P<year>\d{4})年\s*)?'
+                r'(?P<month>\d{1,2})月\s*(?P<day>\d{1,2})日(?:[^\d]{0,16})?'
+                r'(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*'
+                r'(?P<zone>北京时间|UTC(?:\s*[+-]\d{1,2}(?::?\d{2})?)?|PDT|PST|EDT|EST|PT|ET)', text, re.I | re.S)
+            if scheduled:
+                match = scheduled
             if not match:
                 continue
             zone, _ = _source_timezone(match['zone'])
@@ -567,14 +664,24 @@ def _direct_predictions(evidence: list[SourceEvidence], now: datetime) -> list[d
                                          int(match['hour']), int(match['minute']), tzinfo=zone)
                 except ValueError:
                     continue
-                if timedelta(0) < candidate - now <= timedelta(days=90):
+                if -timedelta(hours=24) <= candidate - now <= timedelta(days=90):
                     deadline = candidate
                     break
             if deadline is None:
                 continue
+            # The current announcement card precedes the history section.
+            # Only a unique link after its deadline can identify the post;
+            # never borrow an earlier or historical post from the page.
+            card_tail = re.split(r'最近一次|历史记录|重置历史|最新重置',
+                                 text[match.end():match.end()+600], maxsplit=1)[0]
+            links = set(re.findall(r'https://x\.com/thsottiaux/status/\d+', card_tail))
+            announcement_url = next(iter(links)) if len(links) == 1 else None
             predictions.append({'source_id': item.source, 'category': 'third_party_prediction',
-                                'quote': match[0], 'basis': '网站明确标注的预测截止时间，并非承诺在该时刻执行。',
-                                'predicted_reset_at': deadline.isoformat()})
+                                'quote': match[0], 'basis': '网站明确标注的安排截止时间，并非承诺在该时刻执行。',
+                                'predicted_reset_at': deadline.isoformat(),
+                                'announcement_url': announcement_url,
+                                'announcement_state': ('awaiting_confirmation'
+                                    if deadline <= now else 'scheduled') if scheduled else None})
         else:
             window = _next_week_window(item, now)
             reported = item.source.startswith('codex_radar_post_')
@@ -594,6 +701,12 @@ def _prediction_summary(candidates: list[dict[str, Any]], point: str | None,
     def beijing(value: str) -> str:
         return datetime.fromisoformat(value).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y/%m/%d %H:%M')
 
+    scheduled = next((item for item in candidates if item.get('announcement_state')
+                      and item.get('predicted_reset_at') == point), None)
+    if scheduled:
+        return (f'重置追踪页已发布明确预告：{beijing(point)} 前（北京时间）。'
+                '预告时间已到，等待完成确认。' if scheduled['announcement_state'] == 'awaiting_confirmation'
+                else f'重置追踪页已发布明确预告：{beijing(point)} 前（北京时间）。')
     if not candidates:
         summary = '当前公开证据尚不足以确定下一次人工重置的时间。'
     else:
@@ -635,6 +748,10 @@ def _aggregate_predictions(candidates: list[dict[str, Any]], successful: list[So
     """
     empty = {'quality': None, 'independent_sources': 0, 'coverage': 0.0,
              'time_precision': None, 'formula': 'quality * independence * coverage * time_precision'}
+    configured = max(1, len(configured_source_ids))
+    available = {item.source for item in successful} & configured_source_ids
+    coverage = len(available) / configured
+    empty.update(coverage=round(coverage, 3), conflict=False, clock_verified=False)
     if not candidates:
         return None, None, None, empty, []
     groups: dict[str, list[dict[str, Any]]] = {}
@@ -643,9 +760,13 @@ def _aggregate_predictions(candidates: list[dict[str, Any]], successful: list[So
     group_quality = [max(item['quality'] for item in group) for group in groups.values()]
     quality = sum(group_quality) / len(group_quality)
     independence = 1 - 0.5 ** len(groups)
-    configured = max(1, len(configured_source_ids))
-    # `successful` includes verified post links. Coverage is only the configured source set.
-    coverage = sum(item.source in configured_source_ids for item in successful) / configured
+    # Do not dilute a directly verified announcement when mirrors are down.
+    official = any(c['category'] == 'official_announcement' and c.get('clock_verified') for c in candidates)
+    scheduled = any(c.get('announcement_state') == 'scheduled' and c.get('clock_verified') for c in candidates)
+    if official:
+        quality, independence = 1.0, 1.0
+    elif scheduled:
+        quality, independence = max(.74, quality), max(.91, independence)
     timing_candidates = list({(item['independence_key'], item['start'], item['end']): item
                               for item in candidates}.values())
     starts = [datetime.fromisoformat(item['start']) for item in timing_candidates]
@@ -658,8 +779,24 @@ def _aggregate_predictions(candidates: list[dict[str, Any]], successful: list[So
                  'time_precision': round(time_precision, 3), 'candidate_count': len(candidates),
                  'time_measurement_count': len(timing_candidates),
                  'formula': 'quality * independence * coverage * time_precision'}
-    # coverage is filled by the caller because only it knows which sources were configured.
-    score = round(quality * independence * coverage * time_precision, 3)
+    conflict = (max(starts) - min(ends)).total_seconds() > 6 * 3600
+    verified = all(c.get('clock_verified') for c in candidates)
+    # The score measures evidence strength, not the frequency of an event.
+    # Coverage can reduce a score moderately, never manufacture corroboration.
+    coverage_factor = .85 + .15 * coverage
+    if verified and len(groups) >= 2 and not conflict:
+        independence = max(.95, independence)
+    score = quality * independence * coverage_factor * time_precision
+    if conflict:
+        score = min(score, .39)
+    elif not verified:
+        score = min(score, .49)
+    if all(c.get('category') == 'historical_estimate' for c in candidates):
+        score = min(score, .35)
+    score = round(score, 3)
+    breakdown.update(conflict=conflict, clock_verified=verified, quality=round(quality, 3),
+                     independence_factor=round(independence, 3), coverage_factor=round(coverage_factor, 3),
+                     formula='quality * independence * coverage_factor * time_precision, capped by conflict/clock')
     nodes = sorted({datetime.fromisoformat(item['predicted_reset_at']) for item in candidates
                     if item.get('predicted_reset_at')})
     predicted_at = nodes[0].isoformat() if len(nodes) == 1 else None
@@ -722,13 +859,14 @@ summary优先说明未来信号、预计范围和是否赠卡；不要把网页�
 仅输出一个JSON对象，中文summary最多300字。不要输出预测置信度，后端会按可核验证据评分：
 status(reset|likely_reset|not_reset|uncertain),
 event_type(manual_quota_reset|reset_card_grant|unknown), announced_reset_at(带时区ISO或null),
-signal(present|none|unknown，是否存在尚待执行的人工重置/赠卡信号；已完成事件只记历史，不等于还有新信号),
+signal(present|none|unknown，是否存在有明确未来执行时间的人工重置预告，赠卡和历史估算单列；已完成事件只记历史，不等于还有新信号),
 predictions(数组；每项为{source_id:输入来源ID,category:official_announcement|reported_announcement|third_party_prediction|historical_estimate,quote:来源正文连续短引用,basis:为什么该引用支持这个时间, predicted_reset_at:未来带时区ISO或null, predicted_reset_window:{start:带时区ISO,end:带时区ISO,basis:时间范围依据}|null}。reported_announcement仅用于codex_radar_post_开头的单条官方言论转录，官方原文未直接核实，优先引用英文原文；第三方网站自己的预测使用third_party_prediction。每项只能给单点或范围之一；第三方无官方确认时也必须抽取。来源说“在某日之前/截止某日”时，输出该截止时间的predicted_reset_at，basis注明截止含义；严禁用now补造范围起点。范围和“下周”仅作背景预告，不得伪装成具体节点。截止日或日期精度不明时在basis说明采用的时区估计。已完成历史不得作为未来预测),
 相对时间必须按公告日期换算：“下周”指公告日期所在周之后的周一至周日，不等于下月第一周，也不能被历史平均间隔改写。来源未给时区时只作粗略估计，basis必须注明UTC估算，不称官方精确时间；无法可靠换算则不要输出该项。
 时区必须逐来源核对：原文明示北京时间/UTC/UTC偏移/美国太平洋或东部时区时，ISO保留该来源的本地时刻和正确偏移；PT/ET按日期区分夏令时(PDT/EDT)和冬令时(PST/EST)。quote包含原文时区标注。不能因中文网站就假定北京时间，也不能因X或作者在美国就假定某个美国时区；X显示时间可随查看者变化，优先原始带偏移的时间标记。若仅日期且时区不明，basis明确粗略估计。now仅用于判定预测是否过期，不能生成任何预测节点或窗口边界。summary中的所有日期和时刻统一换算为北京时间(Asia/Shanghai, UTC+08:00)，并明确第三方推测不等于官方承诺。
 last_manual_reset_at(已发生的最近事件ISO或null),
 reset_card_likelihood(0..1或null，只表示本次赠送事件), summary,
 source_ids(支持本次事件的输入source列表), event_quote(官方原文连续短引用或null，不能引用第三方冒充原文)。
+新增站点和社交存档均为第三方。先按原帖 ID 去重。第三方历史估算、未来各时限累计概率、消息发布时间、已发放重置券都不能当作未来人工重置节点。quote须包含实际预告原文和明确的时间，保留同一行的X原帖链接，未来时间没有依据就返回空数组。
 不输出思考过程。只有直接读到带日期的官方明确证据才可以status=reset；否则最多likely_reset。
 """
 
@@ -745,42 +883,86 @@ class ResetAnalyzer:
         self.model_name = model_name
         self.history: list[dict[str, Any]] = []
 
-    def analyze_account(self, account: Mapping[str, Any]) -> dict[str, Any]:
-        now = datetime.now(UTC)
+    def collect(self):
+        """Stage 1. No account or model is required for a public collection."""
         with ThreadPoolExecutor(max_workers=4) as pool:
             evidence = list(pool.map(lambda item: self.fetcher.fetch(*item), self.sources))
         reported_posts = _reported_posts(evidence)
         evidence.extend(reported_posts)
         signal_links = [item.references[0] for item in reported_posts]
+        # Prioritize fresh social references over frequently mirrored old reports.
+        fresh = sorted({ref for item in evidence if item.source in EXTRA_IDS for ref in item.references
+                        if re.fullmatch(r"https://x\.com/thsottiaux/status/\d+", ref)},
+                       key=lambda ref: int(ref.rsplit('/', 1)[1]), reverse=True)
+        signal_links.extend(fresh[:2])
         # 优先核实与未来信号相关的原帖/回复，再使用多站引用和新近程度排序。
         links = sorted({link for item in evidence for link in item.references
                         if re.fullmatch(r"https://x.com/thsottiaux/status/\d+", link)},
                        key=lambda link: (len(signal_links) - signal_links.index(link) if link in signal_links else 0,
                                          sum(link in item.references for item in evidence),
-                                         any(item.source == 'codex_resets' and link in item.references for item in evidence),
                                          int(link.rsplit("/", 1)[1])), reverse=True)[:2]
         with ThreadPoolExecutor(max_workers=2) as pool:
             evidence.extend(pool.map(lambda item: self.fetcher.fetch(*item),
                                      [("thsottiaux_post_" + link.rsplit("/", 1)[1], link) for link in links]))
+        return evidence
+
+    def analyze_account(self, account: Mapping[str, Any]) -> dict[str, Any]:
+        from .reset_batch import collect_batch
+        now = datetime.now(UTC)
+        pages, collection = collect_batch(self, getattr(self, 'batch_directory', None), now)
+        result = self.analyze_batch(pages, now)
+        result.update(collection=collection, prompt_version='reset-public-2')
+        reviews = getattr(self.client, 'reviews', None) if collection['available'] else None
+        if not isinstance(reviews, list):
+            reviews = []
+        if not reviews and result.get('model'):
+            reviews = [dict(model=result['model'], signal=result.get('signal'), status='ok',
+                            summary=result.get('summary','')[:140])]
+        result.update(model_reviews=reviews, model_conflict=False)
+        if not result.get('model') and self.client is not None:
+            result['model_status'] = 'unavailable'
+        return result
+
+    def analyze_batch(self, evidence, now):
+        """Stage 2. Every participating model sees the same public collection."""
         successful = [item for item in evidence if item.text and not item.error]
+        historical_events = public_history_events(
+            [dict(source=item.source, url=item.url, text=item.text, error=item.error) for item in evidence], now)
         request = {"now": now.isoformat(), "history": self.history[-30:],
-                   "evidence": [dict(item.as_dict(), excerpt=_model_evidence_excerpt(item.text or "")) for item in evidence],
+                   "historical_events": historical_events,
+                   "evidence": [dict(item.as_dict(), excerpt=_model_evidence_excerpt(item.text or ""))
+                                for item in sorted(successful, key=lambda e: (not e.source.startswith(
+                                    ("thsottiaux_post_", "codex_radar_post_")), e.source == 'thsottiaux'))],
                    "instruction": INSTRUCTION}
         result = None
         error = None
+        model_used = None
         if self.client is not None and successful:
             try:
                 candidate = self.client.analyze(request)
                 if isinstance(candidate, Mapping):
                     result = candidate
+                    model_used = self.model_name or getattr(self.client, 'model_name', None)
             except Exception:
                 error = "analyzer_unavailable"
-        if result is None:
+        # Deterministic source parsing is still useful when the optional model
+        # is unavailable.  Keep the unavailable result only when no source was
+        # fetched; a cited scheduled announcement must not disappear on timeout.
+        if result is None and not successful:
             output = unavailable_analysis({}, error or ("evidence_unavailable" if not successful else "analyzer_unavailable"))
             output["evidence"] = [item.as_dict() for item in evidence]
             output['history'] = list(self.history)
             output['history_summary'] = _history_summary(evidence, self.history)
             return output
+        if result is None and error and not historical_events and not _validated_predictions({}, successful, now):
+            output = unavailable_analysis({}, error)
+            output["evidence"] = [item.as_dict() for item in evidence]
+            output["history"] = list(self.history)
+            return output
+        if result is None:
+            # Degrade to cited clocks and dated samples only. Never reuse a
+            # previous model identity when this call was unavailable.
+            result = {}
         status = result.get("status") if result.get("status") in STATUSES else "uncertain"
         source_ids = result.get("source_ids")
         source_ids = [key for key in source_ids if isinstance(key, str) and any(item.source == key for item in successful)] if isinstance(source_ids, list) else []
@@ -809,19 +991,29 @@ class ResetAnalyzer:
         candidates = _validated_predictions(result, successful, now)
         predicted, window, confidence, confidence_breakdown, prediction_sources = _aggregate_predictions(
             candidates, successful, {source for source, _ in self.sources})
+        historical_prediction = estimate_history(
+            historical_events, result, now, model_used)
         signal = result.get('signal') if source_ids and result.get('signal') in {'present', 'none', 'unknown'} else 'unknown'
         if candidates:
             signal = 'present'
+            source_ids = sorted({item['source_id'] for item in candidates})
         if signal == 'none' and any(item.error for item in evidence):
             signal = 'unknown'
         event_type = result.get("event_type")
         output = {"scope": "official_manual_reset", "status": status, "confidence": confidence,
                   "confidence_kind": "evidence_score", "confidence_breakdown": confidence_breakdown,
                   "prediction_sources": prediction_sources, "prediction_candidates": candidates,
+                  "historical_prediction": historical_prediction,
                   "primary_verified": dated_primary,
                   "event_type": event_type if source_ids and event_type in {"manual_quota_reset", "reset_card_grant"} else "unknown",
                   "announced_reset_at": announced, "predicted_reset_at": predicted,
                   "predicted_reset_kind": ('deadline' if any(item.get('time_kind') == 'deadline' and item.get('predicted_reset_at') == predicted for item in candidates) else 'point') if predicted else None,
+                  "announcement_state": (next((item.get('announcement_state') for item in candidates
+                                                if item.get('predicted_reset_at') == predicted and item.get('announcement_state')),
+                                               None)),
+                  "announcement_url": (next((item.get('announcement_url') for item in candidates
+                                               if item.get('predicted_reset_at') == predicted and item.get('announcement_state') and item.get('announcement_url')),
+                                              None)),
                   'signal': signal, 'predicted_reset_window': window,
                   "last_manual_reset_at": event_time,
                   "reset_card_likelihood": _clamp(result.get("reset_card_likelihood")) if source_ids else None,
@@ -829,7 +1021,15 @@ class ResetAnalyzer:
                   "source_ids": source_ids, "evidence": [item.as_dict() for item in evidence],
                   "observed_at": now.isoformat(), "stale": False,
                   "coverage_incomplete": any(item.error for item in evidence),
-                  "model": self.model_name or getattr(self.client, "model_name", None)}
+                  "model": model_used, "model_status": "ok" if model_used else "rules_only"}
+        for item in successful:
+            if item.source != "codex_observatory":
+                continue
+            match = re.search(r"基准时间 (\S+)，未来[^\n]*?24h 内 ([0-9.]+)%", item.text)
+            if match and _reset_time(match[1]) and re.fullmatch(r"\d+(?:\.\d+)?", match[2]):
+                stamp = datetime.fromisoformat(_reset_time(match[1]))
+                if timedelta(0) <= now - stamp <= timedelta(hours=3) and 0 <= float(match[2]) <= 100:
+                    output["external_24h"] = {"percent": float(match[2]), "as_of": stamp.isoformat()}
         if event_time and source_ids:
             event = {"time": event_time, "event_type": output["event_type"], "source_ids": source_ids,
                      "primary_verified": dated_primary}
@@ -844,6 +1044,7 @@ def unavailable_analysis(account: Mapping[str, Any], error: str = "analyzer_unav
     return {"scope": "official_manual_reset", "status": "uncertain", "confidence": None,
             "confidence_kind": "evidence_score", "confidence_breakdown": None,
             "prediction_sources": [], "prediction_candidates": [],
+            "historical_prediction": None,
             'signal': 'unknown', 'predicted_reset_window': None,
             "event_type": "unknown", "predicted_reset_at": None, "announced_reset_at": None,
             "last_manual_reset_at": None, "reset_card_likelihood": None, "evidence": [],

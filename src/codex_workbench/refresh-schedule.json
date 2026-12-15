@@ -15,7 +15,7 @@
       "phase_seconds": 600
     },
     "manual_reset": {
-      "interval_seconds": 3600,
+      "interval_seconds": 1800,
       "phase_seconds": 720
     }
   },

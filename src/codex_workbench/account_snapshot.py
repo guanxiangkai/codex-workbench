@@ -7,12 +7,13 @@ from pathlib import Path
 import tempfile
 
 PROFILE = ('email', 'plan', 'name', 'name_source', 'profile_observed_at', 'profile_status')
-USAGE = ('remaining_percent', 'resets_at', 'reset_cards', 'observed_at')
+USAGE = ('usage_windows', 'rate_limit_reset_credits', 'remaining_percent', 'resets_at', 'reset_cards', 'observed_at')
 ANALYSIS = ('status', 'confidence', 'predicted_reset_at', 'reset_card_likelihood',
             'evidence', 'observed_at', 'stale', 'error', 'model', 'scope',
             'confidence_kind', 'primary_verified', 'event_type', 'announced_reset_at',
             'last_manual_reset_at', 'summary', 'source_ids', 'coverage_incomplete',
             'history', 'history_summary', 'signal', 'predicted_reset_window', 'predicted_reset_kind',
+            'historical_prediction', 'announcement_state', 'announcement_url', 'external_24h', 'model_status',
             'confidence_breakdown', 'prediction_sources', 'prediction_candidates',
             'last_success_at', 'last_attempt_at')
 

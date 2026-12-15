@@ -8,6 +8,9 @@ import sqlite3
 import secrets
 import time
 
+from .reset_reminders import reminders
+from .reset_confirmed import publish, restored, recent
+from datetime import UTC, datetime
 from .catalog import VERSION, validate, MODULES, DEFAULT_VIEW
 from .model_contracts import contract_for
 from .readonly_sources import NativeRead, ReadonlyCredentials, timestamp
@@ -252,6 +255,14 @@ class Workbench:
         snapshot={'state':state,'updated_at':entry.get('updated_at'),'refreshing':refreshing}
         if error:snapshot['error']=error
         status={**value.get('status',{}),'snapshot':snapshot}
+        if view == 'accounts':
+            from .reset_batch import combine_reviews
+            accounts = value.get('accounts', [])
+            if accounts and isinstance(accounts[0].get('reset_analysis'), dict):
+                merged = combine_reviews(accounts[0]['reset_analysis'], self.data_dir)
+                accounts = [dict(a, reset_analysis=merged) for a in accounts]
+            value = {**value, 'accounts': accounts, 'reset_reminders': reminders(
+                accounts, confirmed=recent(self.data_dir, datetime.now(UTC)))}
         return {**value,'status':status}
 
     @staticmethod
@@ -296,6 +307,10 @@ class Workbench:
             value=self._apply_profiles(value,view)
             value={**value,'status':{k:v for k,v in value.get('status',{}).items() if k!='snapshot'}}
             self.snapshots.put(context,view,value)
+            if view == 'accounts' and existing:
+                now = datetime.now(UTC)
+                publish(self.data_dir, restored(existing['data'].get('accounts', []),
+                                                value.get('accounts', []), now), now)
             self.snapshot_errors.pop((context,view),None)
             return True
         except (ValueError,OSError,sqlite3.Error):

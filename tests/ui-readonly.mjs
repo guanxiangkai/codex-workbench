@@ -136,3 +136,13 @@ h.observeModelRefresh({started_at:'new',state:'completed',running:false});
 assert.equal(toast.textContent,'');
 assert.match(h.modelsView(),/id="model-status"/);
 console.log('模型刷新完成提示：10 秒消失，历史作业和重复快照不重复提示；状态筛选入口存在');
+
+const rguide=h.accountView({accounts:[{id:'a',login_status:'ready'}],
+ reset_reminders:{policy:'官方窗口',items:[{title:'周额度将重置',level:'urgent',detail:'<script>bad</script>',at:'2030-03-01T00:00:00Z'}]},
+ reset_analysis:{model:'MiniMax',confidence_kind:'evidence_score',confidence:.65,
+ confidence_breakdown:{independent_sources:2,coverage:.8,time_precision:.9},
+ historical_prediction:{backtest:{hits:3,total:6}},
+ evidence:[{source:'codex_observatory',url:'https://codex.gussuriworks.com/api/current'},{source:'bad',url:'javascript:alert(9)'}]}});
+assert.match(rguide,/周额度将重置/);assert.match(rguide,/data-level="urgent"/);
+assert.match(rguide,/MiniMax/);assert.match(rguide,/3\/6（50%）/);assert.match(rguide,/80% \/ 90%/);
+assert.match(rguide,/Codex Observatory/);assert.doesNotMatch(rguide,/<script>|javascript:alert/);

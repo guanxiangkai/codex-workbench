@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from unittest.mock import Mock, patch
 from codex_workbench.analyzer_worker import ResetAnalysisWorker
 from codex_workbench.account_snapshot import AccountSnapshot
-from codex_workbench.reset_analysis import PublicSourceFetcher, ResetAnalyzer, SourceEvidence, _parse_model_text, _reset_time, _reset_window, _history_summary, _model_evidence_excerpt, _date_is_mentioned, SafeRedirects
+from codex_workbench.reset_analysis import PublicSourceFetcher, ResetAnalyzer, SourceEvidence, _parse_model_text, _reset_time, _reset_window, _history_summary, _model_evidence_excerpt, _date_is_mentioned, SafeRedirects, _x_post_key, _prediction_independence_key
 
 
 class ResetAnalysisTest(unittest.TestCase):
@@ -257,6 +257,49 @@ class ResetAnalysisTest(unittest.TestCase):
     def test_fetcher_rejects_non_allowlisted_urls(self):
         result = PublicSourceFetcher().fetch('bad', 'https://example.com/reset')
         self.assertEqual('source_not_allowed', result.error)
+
+    def test_x_status_metadata_verifies_author_and_normalizes_post_identity(self):
+        html = '<meta property="og:title" content="Tibo (@thsottiaux) on X"><meta property="og:description" content="Codex usage limits have now been reset.">'
+        response = Mock(); response.geturl.return_value = 'https://x.com/thsottiaux/status/2125784147889393806'; response.read.return_value = html.encode()
+        result = PublicSourceFetcher(opener=Mock(return_value=response)).fetch('thsottiaux_post_2125784147889393806', response.geturl.return_value)
+        self.assertTrue(result.original_verified)
+        self.assertEqual('Codex usage limits have now been reset.', result.text)
+        self.assertEqual('x-post-id:2125784147889393806', _x_post_key('https://twitter.com/i/status/2125784147889393806'))
+        self.assertEqual(_prediction_independence_key(result), _x_post_key('https://x.com/thsottiaux/status/2125784147889393806'))
+
+    def test_truncated_preview_requires_matching_complete_author_heading(self):
+        url='https://x.com/thsottiaux/status/123'
+        response=Mock()
+        response.geturl.return_value=url
+        header='<meta property="og:title" content="Tibo (@thsottiaux) on X"><meta content="We fixed a billing mistake…" property="og:description">'
+        for text,valid in [('We fixed a billing mistake and added a banked reset.',True),
+                           ('A different message claiming a reset.',False)]:
+            response.read.return_value=(header+'<h1>Tibo on X: "'+text+'"</h1><div>Replies</div><div>Codex reset landed.</div>').encode()
+            page=PublicSourceFetcher(opener=Mock(return_value=response)).fetch('thsottiaux_post_123',url)
+            self.assertEqual(valid,page.original_verified)
+            self.assertEqual(text if valid else None,page.text)
+
+    def test_x_status_metadata_rejects_wrong_author(self):
+        html = '<meta property="og:title" content="Someone Else (@other) on X"><meta property="og:description" content="Codex reset">'
+        response = Mock(); response.geturl.return_value = 'https://x.com/thsottiaux/status/2125784147889393806'; response.read.return_value = html.encode()
+        result = PublicSourceFetcher(opener=Mock(return_value=response)).fetch('thsottiaux_post_2125784147889393806', response.geturl.return_value)
+        self.assertEqual('author_not_verified', result.error)
+
+    def test_x_identity_does_not_infer_author_or_accept_redirected_posts(self):
+        url = 'https://x.com/thsottiaux/status/123'
+        refs = (url, 'https://twitter.com/i/status/123?s=20', 'https://www.x.com/i/status/123')
+        mirror = SourceEvidence('third_party','https://codexradar.com/', 'now', references=refs)
+        self.assertEqual(_prediction_independence_key(mirror), _x_post_key(url))
+        self.assertEqual('third_party',mirror.as_dict()['authority'])
+        self.assertIsNone(_x_post_key('https://untrusted.invalid/thsottiaux/status/123'))
+        response = Mock()
+        response.read.return_value = (b'<meta property="og:title" content="Tibo (@thsottiaux) on X">'
+                                      b'<meta content="We&amp;#39;ve reset Codex limits." property="og:description">')
+        for link in (url+'4', 'https://x.com/i/status/123'):
+            response.geturl.return_value = link
+            result=PublicSourceFetcher(opener=Mock(return_value=response)).fetch('thsottiaux_post_123',url)
+            self.assertEqual('redirect_not_allowed',result.error)
+            self.assertFalse(result.original_verified)
 
     def test_model_excerpt_keeps_late_third_party_prediction_context(self):
         text = '\n'.join(['历史重置记录'] * 700 + ['预计下周重置，截止日期按 UTC 估计。', '2026-10-01'])

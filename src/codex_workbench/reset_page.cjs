@@ -1,5 +1,5 @@
 'use strict';
-// Workbench-owned, disposable browser. No remote debugging, profiles, cookies,
+// Only the dedicated DeepSeek context persists. No imported sessions,
 // hidden APIs or network interception. Only visible composer and answer text.
 const path = require('node:path');
 const fs = require('node:fs');
@@ -20,7 +20,7 @@ async function openBrowser() {
   }
   return null;
 }
-async function run(channel, prompt, inspect=false, qianwenPublic=false){
+async function run(channel, prompt, inspect=false, qianwenPublic=false, dataDir=null){
   const blocked = value => {
     if(barrier.test(value))return true;
     const notice=normalize(value);
@@ -30,11 +30,19 @@ async function run(channel, prompt, inspect=false, qianwenPublic=false){
   };
   const url=urls.get(channel);
   if(!url||(!inspect&&(!prompt||prompt.length>1800)))return {state:'invalid_input'};
-  const browser=await openBrowser();
-  if(!browser)return {state:'browser_unavailable'};
-  let sent=false,stage='navigation';
+  const persistent=channel==='deepseek-web';
+  let browser,context,sent=false,stage='browser';
   try{
-    const context=await browser.newContext({acceptDownloads:false,permissions:[],locale:'zh-CN'});
+    if(persistent){
+      if(!dataDir)return {state:'access_required'};
+      context=await require('./reset_web_session.cjs').deepseekContext(dataDir);
+      if(!context)return {state:'access_required'};
+    }else{
+      browser=await openBrowser();
+      if(!browser)return {state:'browser_unavailable'};
+      context=await browser.newContext({acceptDownloads:false,permissions:[],locale:'zh-CN'});
+    }
+    stage='navigation';
     const page=await context.newPage();
     context.on('page',other=>{if(other!==page)other.close().catch(()=>{});});
     page.setDefaultTimeout(4500);
@@ -47,7 +55,8 @@ async function run(channel, prompt, inspect=false, qianwenPublic=false){
     await new Promise(resolve=>setTimeout(resolve,800));
     if(!trusted()||blocked(await text()))return {state:'access_required'};
     if(!await input.isVisible())return {state:'no_composer'};
-    if(inspect)return {state:'ready', browser:browser.browserType().name()};
+    if(persistent&&new URL(page.url()).pathname!=='/')return {state:'access_required'};
+    if(inspect)return {state:'ready'};
     // Only dismiss a clearly labelled promotional overlay. Never consent or sign in.
     const promo=page.getByRole('dialog').filter({hasText:/会员|年终|下载电脑版|限时福利/});
     const close=promo.getByRole('button',{name:'关闭',exact:true});
@@ -110,8 +119,8 @@ async function run(channel, prompt, inspect=false, qianwenPublic=false){
     }
     return {state:'unconfirmed',sent};
   }catch{return {state:sent?'unconfirmed':stage+'_failed',sent};}
-  finally{await browser.close().catch(()=>{});}
+  finally{if(context)await context.close().catch(()=>{});if(browser)await browser.close().catch(()=>{});}
 }
 const options=JSON.parse(fs.readFileSync(0,'utf8'));
-run(options.channel,options.prompt,options.inspect===true,options.qianwenPublic===true).then(r=>console.log(JSON.stringify(r)))
+run(options.channel,options.prompt,options.inspect===true,options.qianwenPublic===true,options.dataDir).then(r=>console.log(JSON.stringify(r)))
   .catch(()=>{console.log('{"state":"unconfirmed"}');process.exitCode=1;});

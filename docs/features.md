@@ -8,7 +8,7 @@
 
 ## 额度重置预测与提醒
 
-「Codex 账户」页展示以下三个步骤。
+「Codex 账户」页保留预测结果、评分与历史回测、账户卡片。后台独立完成以下三个步骤。
 
 1. 收集资料。工作台后台在每小时第 12 和 42 分钟读取 [Tibo 的 X](https://x.com/thsottiaux/with_replies)、[Codex Resets](https://codex-resets.com/zh-CN)、[Codex Radar](https://codexradar.com/)、[Reset Today](https://codexreset.today/reset-status.json)、[Codex Observatory](https://codex.gussuriworks.com/api/current?locale=zh)、[X 转录](https://codexreset.live/tibo/x) 和 [Telegram 社区](https://t.me/s/ResetAlerts)。最多追查两条 X 原帖。按原帖 ID 合并转载，保留来源缺失和时间冲突。
 2. AI 分析。优先选用目录中通过验证的 MiniMax 等外部模型，失败时替换。共享额度已用尽时跳过同一凭据下的候选。工作台需要两个不同模型对同一批资料做判断。如不足两份判断，工作台通过独立后台浏览器向已验证的第三方网页模型补齐。分析不使用 Codex 模型。只允许向外部模型传公开材料。模型投票不增加独立信源数量。
@@ -35,11 +35,12 @@
 
 ### 网页模型与提醒自检
 
-网页补充通道使用本机已登记的 `model-route` 与 `model-delegation`，可通过环境变量 `WORKBENCH_MODEL_TOOLS` 指定两个工具所在的脚本目录。需要现有的捆绑 Node、Playwright 和受支持的浏览器。浏览器使用独立临时会话，只操作公开页面的输入框和答复区域，不读取个人浏览器的凭据。遇到登录、验证码、协议确认或提交状态不明时，保留状态并尝试其他合格通道。无可用网页时保留目录判断和原始证据，提示尚缺的判断数。
+网页补充通道使用本机已登记的 `model-route` 与 `model-delegation`，可通过环境变量 `WORKBENCH_MODEL_TOOLS` 指定两个工具所在的脚本目录。需要现有的捆绑 Node、Playwright 和受支持的浏览器。浏览器使用工作台专用会话，只操作公开页面的输入框和答复区域，不读取个人浏览器的凭据。遇到登录、验证码、协议确认或提交状态不明时，保留状态并尝试其他合格通道。无可用网页时保留目录判断和原始证据，提示尚缺的判断数。
 
 使用捆绑 Python 运行 `scripts/check_reset_reminders.py`。不带参数时只读取到期提醒。
 
 - `--test` 用隔离的模拟数据尝试显示一次标有测试编号的真实桌面提醒，复查同一事件是否重复投递。不会修改实际额度和提醒台账。
+- `--connect-deepseek --trial deepseek-web` 打开工作台专用的 Chrome 窗口，由本人在 DeepSeek 登录后关闭，随后验证公开样例。后台用同一专用配置启动无界面浏览器。登录态保留在本机浏览器配置中，不导入个人浏览器或 Codex 的凭据。登录过期后需再次由本人登录。其他站点使用临时会话。
 - 千问默认关闭。本人已阅读并同意千问用户协议和隐私政策后，可用 `--qianwen-public allow --trial qianwen-web` 单独启用本机公开重置短摘分析。使用 `--qianwen-public deny` 撤销。授权不涉及其他站点、登录或新协议确认。
 - `--trial zhipu-web kimi-web` 在本机用公开合成短摘分别验证已登记的网页。也可指定 `deepseek-web`、`qianwen-web`、`wenxin-web` 和 `doubao-web`。只有经当前路由授权、且在本机测试通过的通道会参与工作台后台分析。试验结果只记录在本机 `reset-web-status.json`，不参与重置判断。
 - `--brief` 返回公开短摘、批次、已用目录模型和缺少的判断数。兼容导入入口 `--review BATCH CHANNEL SIGNAL SUMMARY` 只接受匹配批次的网页结果。判断值限 `present`、`none`、`unknown`，过期或重复结果不增加票数。网页模型不能设置通知时间或分数。

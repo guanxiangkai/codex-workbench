@@ -76,12 +76,20 @@ def delegate(*args):
     return command([sys.executable, '-B', model_tools()/'model-delegation', *args])
 
 
-def browser(channel, prompt, *, consent=False):
+def connect_deepseek(directory):
+    # Only the explicit diagnostic command can open a user-facing sign-in window.
+    node = Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node'
+    subprocess.run([node, Path(__file__).with_name('reset_web_session.cjs'), directory],
+                   check=True, env={k:os.environ[k] for k in ('HOME','LANG','TMPDIR','PATH','USER') if k in os.environ})
+
+
+def browser(channel, prompt, *, consent=False, directory=None):
     node = Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node'
     if not node.is_file():
         return {'state':'browser_unavailable'}
     return command([node, Path(__file__).with_name('reset_page.cjs')],
-                   payload={'channel':channel, 'prompt':prompt, 'qianwenPublic':consent}, timeout=155)
+                   payload={'channel':channel, 'prompt':prompt, 'qianwenPublic':consent,
+                            'dataDir':str(directory) if channel == 'deepseek-web' and directory else None}, timeout=155)
 
 
 def valid_answer(answer, trial):
@@ -109,7 +117,7 @@ def review(directory, channel, prompt, batch, trial=False):
         return slot['action']
     outcome = 'unknown'
     try:
-        result = browser(channel, prompt, consent=consent)
+        result = browser(channel, prompt, consent=consent, directory=directory)
         state = result.get('state')
         if state != 'ok':
             if state in ('access_required','provider_error'):

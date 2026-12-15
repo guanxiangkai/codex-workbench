@@ -42,6 +42,18 @@ EXTRA_IDS = {name for name, _ in EXTRA_SOURCES}
 ALLOWED_HOSTS = frozenset({"openai.com", "www.openai.com", "x.com", "www.x.com",
                            "codex-resets.com", "www.codex-resets.com", "codexradar.com", "www.codexradar.com"}) | frozenset(urlsplit(url).hostname for _, url in EXTRA_SOURCES)
 STATUSES = frozenset({"reset", "likely_reset", "not_reset", "uncertain"})
+
+# The numeric ID identifies a shared post. An /i/ permalink alone proves no author.
+_X_POST_RE = re.compile(r"https://(?:www\.)?(?:x\.com|twitter\.com)/(?:thsottiaux|i)/status/([0-9]{1,20})(?![0-9A-Za-z_])", re.I)
+
+
+def _x_post_key(url: str) -> str | None:
+    if not isinstance(url, str):
+        return None
+    match = _X_POST_RE.fullmatch(url.split('?',1)[0].split('#',1)[0].rstrip('/'))
+    return f"x-post-id:{match[1]}" if match else None
+
+
 class ResetAnalyzerClient(Protocol):
     """已登记 GLM/MiniMax 客户端的最小注入契约。"""
 
@@ -237,6 +249,7 @@ class PublicText(HTMLParser):
         self.hidden = 0
         self.parts: list[str] = []
         self.references: list[str] = []
+        self.metadata: dict[str, str] = {}
 
     def handle_starttag(self, tag, attrs):
         if tag in {"script", "style", "noscript", "template", "svg"}:
@@ -244,14 +257,18 @@ class PublicText(HTMLParser):
         if self.hidden:
             return
         attrs = dict(attrs)
+        if tag == 'meta':
+            key = (attrs.get('property') or attrs.get('name') or '').lower()
+            if key in ('og:title','og:description','og:url','twitter:title','twitter:description'):
+                self.metadata.setdefault(key, (attrs.get('content') or '').strip())
         if tag in {"p", "div", "article", "section", "li", "tr", "h1", "h2", "h3", "br"}:
             self.parts.append("\n")
         if tag == "time" and attrs.get("datetime"):
             self.parts.append(" " + attrs["datetime"] + " ")
         if tag == "a":
             link = attrs.get("href", "")
-            if re.fullmatch(r"https://(?:www\.)?x\.com/thsottiaux/status/\d+/?", link):
-                link = link.rstrip("/")
+            if _x_post_key(link):
+                link = 'https://x.com' + urlsplit(link).path.rstrip('/')
                 if link not in self.references:
                     self.references.append(link)
                 self.parts.append(" " + link + " ")
@@ -313,13 +330,35 @@ class PublicSourceFetcher:
                 text = parser.excerpt()
                 original_verified = False
                 if source.startswith("thsottiaux_post_"):
-                    # Replies visible under a post are not the author's statement.
+                    post_id = source.removeprefix('thsottiaux_post_')
+                    canonical = 'https://x.com/thsottiaux/status/' + post_id
+                    meta = parser.metadata
+                    if (not re.fullmatch(r'[0-9]{1,20}',post_id) or url.rstrip('/') != canonical
+                            or final_url.rstrip('/') != canonical
+                            or (meta.get('og:url') and _x_post_key(meta['og:url']) != _x_post_key(canonical))):
+                        return SourceEvidence(source, url, observed, error="redirect_not_allowed")
+                    # Public conversation snippets can include replies. Extract only the
+                    # original post's own description, with its matching author and ID.
+                    title = meta.get('og:title') or meta.get('twitter:title')
+                    description = meta.get('og:description') or meta.get('twitter:description')
                     first = re.search(r'Tibo on X: [“"](.+?)[”"] / X', text, re.S)
-                    if first:
+                    if title and title.casefold() == 'tibo (@thsottiaux) on x' and description:
+                        # Some previews end in an ellipsis. Accept the longer, explicitly
+                        # attributed heading only if it extends the same verified excerpt.
+                        text = description
+                        if description.endswith(('…','...')):
+                            prefix = ' '.join(description.rstrip('.…').split())
+                            for line in re.split(r'(?m)^Tibo on X: [“"]', parser.excerpt())[1:]:
+                                full = re.match(r'([^"”]{1,4000})["”](?: / X)?(?:\n|$)',line,re.S)
+                                if full and ' '.join(full[1].split()).startswith(prefix):
+                                    text = full[1]
+                                    break
+                    elif first and (not title or title.startswith('Tibo on X:') or title == 'Tibo (@thsottiaux) on X'):
                         text = first.group(1)
-                        original_verified = True
-                    elif re.search(r'/ X|Replying to|Replies|Show more replies', text):
+                    else:
                         return SourceEvidence(source, url, observed, error="author_not_verified")
+                    original_verified = True
+                    parser.references = [canonical]
                 if source.startswith("thsottiaux") and not re.search(r"\b(?:codex|resets?|banked)\b|额度|重置", text, re.I):
                     return SourceEvidence(source, url, observed, error="no_relevant_evidence")
                 if len(text) < (10 if source.startswith("thsottiaux_post_") else 80) or re.search(r"enable javascript|just a moment|请启用javascript", text[:200], re.I):
@@ -449,11 +488,12 @@ def _next_week_window(item: SourceEvidence, now: datetime) -> dict[str, str] | N
 
 def _prediction_independence_key(item: SourceEvidence) -> str:
     """转载按同域或同一具体 X 帖子合并；首页链接不构成共同来源。"""
-    if re.fullmatch(r"https://x.com/thsottiaux/status/\d+", item.url):
-        return 'x-post:' + item.url
-    posts = [link for link in item.references if re.fullmatch(r"https://x.com/thsottiaux/status/\d+", link)]
+    direct = _x_post_key(item.url)
+    if direct:
+        return direct
+    posts = {key for link in item.references if (key := _x_post_key(link))}
     if len(posts) == 1:
-        return 'x-post:' + posts[0]
+        return next(iter(posts))
     return 'domain:' + (urlsplit(item.url).hostname or item.source).removeprefix('www.')
 
 
@@ -588,11 +628,11 @@ def _validated_predictions(result: Mapping[str, Any], successful: list[SourceEvi
         # this particular quote, never by the entire archive's first link.
         related = [line for line in (item.text or "").splitlines() if normalized_quote in
                    re.sub(r"\s+", " ", line).casefold()]
-        originals = set(re.findall(r"https://x\.com/(?:thsottiaux|i)/status/(\d+)", "\n".join(related)))
+        originals = set(_X_POST_RE.findall("\n".join(related)))
         if candidate.get('announcement_url'):
             originals = {candidate['announcement_url'].rsplit('/', 1)[-1]}
         if len(originals) == 1:
-            candidate['independence_key'] = 'x-post:https://x.com/thsottiaux/status/' + next(iter(originals))
+            candidate['independence_key'] = 'x-post-id:' + next(iter(originals))
         if len(item.references) == 1:
             candidate['primary_post_url'] = item.references[0]
         if point:

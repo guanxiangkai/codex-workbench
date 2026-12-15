@@ -77,19 +77,31 @@ def collect_batch(analyzer, directory, now):
 
 def public_brief(pages):
     """Bounded excerpts only. User content, account fields and model outputs are excluded."""
-    rows = []
-    for row in pages:
+    from .reset_analysis import _X_POST_RE
+    rows, seen = [], set()
+    for row in sorted(pages, key=lambda p: not p.get('original_verified')):
         if row.get('error') or not row.get('text'):
             continue
         lines = [line.strip() for line in row['text'].splitlines() if line.strip()]
         hits = [line for line in lines if re.search(
             r"已安排重置|预计在|预计下次|额度重置预告|概率预测|自动重置|reset (?:landed|detected)|"
             r"resets? (?:coming|before|at|by|will)|will reset|banked reset|reset available", line, re.I)]
-        if row['source'].startswith('thsottiaux_post_') and re.search(r'reset|banked',row['text'],re.I):
-            hits = lines[:1]
+        if row['source'].startswith('thsottiaux_post_') and not hits:
+            hits = [line for line in lines if re.search(r'reset|banked',line,re.I)][:1]
         if hits:
             hits.sort(key=lambda h: not re.search(r'已安排重置|重置预告|预计在|will reset|resets? (?:before|by|at)',h,re.I))
             excerpt = re.sub(r'https?://\S+', '', hits[0]).strip()[:155]
+            post = re.fullmatch(r'(?:thsottiaux|codex_radar)_post_([0-9]{1,20})',row['source'])
+            ids = {post[1]} if post else set(_X_POST_RE.findall(hits[0]))
+            if len(ids) == 1:
+                post_id = next(iter(ids))
+                if post_id in seen:
+                    continue
+                seen.add(post_id)
+                if row.get('original_verified'):
+                    stamp = ((int(post_id) >> 22) + 1288834974657) / 1000
+                    date = datetime.fromtimestamp(stamp,timezone.utc).strftime('%Y-%m-%d')
+                    excerpt = 'X 原帖（发布日期 ' + date + ' UTC）' + excerpt
             if excerpt:
                 rows.append({'source':row['source'], 'excerpt':excerpt})
     return rows[:8]

@@ -60,6 +60,7 @@ def send_test():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--test', action='store_true', help='发送一次明确标注的系统测试提醒')
+    parser.add_argument('--connect-deepseek', action='store_true', help='打开工作台专用窗口，由本人登录后关闭')
     parser.add_argument('--qianwen-public', choices=('allow','deny'), help='仅在本人确认千问协议后启用公开短摘，或撤销授权')
     parser.add_argument('--trial', nargs='+', help='用公开合成短摘核对指定的已登记网页模型')
     parser.add_argument('--brief', action='store_true', help='公开资料短摘及批次号')
@@ -72,6 +73,11 @@ if __name__ == '__main__':
         if args.test:
             print(json.dumps(send_test()))
             sys.exit(0)
+        if args.connect_deepseek:
+            from codex_workbench.reset_web import connect_deepseek
+            connect_deepseek(directory)
+            if not args.trial:
+                sys.exit(0)
         if args.qianwen_public:
             from codex_workbench.reset_web import set_qianwen_consent
             set_qianwen_consent(directory, args.qianwen_public == 'allow')

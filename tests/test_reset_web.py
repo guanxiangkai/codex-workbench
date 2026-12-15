@@ -131,6 +131,17 @@ class WebReviews(unittest.TestCase):
         self.browser.assert_not_called()
         self.ledger.assert_not_called()
 
+    def test_web_prompt_has_one_copy_of_a_mirrored_post(self):
+        rows=[dict(source='site',text='https://twitter.com/i/status/2131602423676641488 Reset landed.'),
+              dict(source='archive',text='https://x.com/thsottiaux/status/2131602423676641488 Reset landed.'),
+              dict(source='thsottiaux_post_2131602423676641488',text='Reset landed.',original_verified=True),
+              dict(source='codex_observatory',text='概率预测 10%')]
+        excerpts=batch.public_brief(rows)
+        self.assertEqual(2,len(excerpts))
+        self.assertEqual(rows[2]['source'],excerpts[0]['source'])
+        self.assertIn('2026-12-12',excerpts[0]['excerpt'])
+        self.assertIn('概率预测',excerpts[1]['excerpt'])
+
     def test_desktop_receipts_have_distinct_meanings(self):
         with patch.object(desktop.sys,'platform','darwin'), patch.object(desktop,'_banner') as banner, \
              patch.object(desktop.subprocess,'run') as os_notification:

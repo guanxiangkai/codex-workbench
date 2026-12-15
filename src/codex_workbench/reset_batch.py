@@ -13,7 +13,8 @@ import tempfile
 SOURCES_FILE = 'reset-public-sources.json'
 REVIEWS_FILE = 'reset-model-reviews.json'
 CHANNELS = {'deepseek-web': 'DeepSeek 网页版', 'doubao-web': '豆包网页版',
-            'qianwen-web': '千问网页版', 'kimi-web': 'Kimi 网页版'}
+            'qianwen-web': '千问网页版', 'kimi-web': 'Kimi 网页版',
+            'wenxin-web': '文心网页版', 'zhipu-web': '智谱清言网页版'}
 SIGNALS = ('present', 'none', 'unknown')
 
 
@@ -147,6 +148,16 @@ def combine_reviews(analysis, directory):
     if sum(r.get('status') == 'ok' for r in rows) >= 2:
         extras = []
     rows += extras
+    if sum(r.get('status') == 'ok' for r in rows) < 2:
+        status = load_file(directory/'reset-web-status.json')
+        for channel, report in status.get('channels',{}).items():
+            if (channel not in CHANNELS or not isinstance(report,dict) or report.get('batch_id') != batch
+                    or report.get('state') == 'ok' or any(r.get('model') == CHANNELS[channel] for r in rows)):
+                continue
+            reason = {'access_required':'需登录或人工确认，已跳过。', 'site_busy':'上一份提交仍待确认。',
+                      'unconfirmed':'未能确认网页完整答复，未计入判断。'}.get(report.get('state'),
+                                                               '本轮网页未返回有效判断。')
+            rows.append(dict(model=CHANNELS[channel],status='unavailable',signal='unknown',summary=reason))
     votes = {r.get('signal') for r in rows if r.get('status') == 'ok'}
     conflict = {'present','none'} <= votes
     count = len({r['model'] for r in rows if r.get('status') == 'ok'})

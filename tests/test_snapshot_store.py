@@ -60,11 +60,12 @@ class SnapshotStoreTest(unittest.TestCase):
             with self.assertRaises(ValueError): board.refresh_provider_usage('codex')
             board.close()
 
-    def test_native_automation_requests_run_without_internal_timers(self):
+    def test_explicit_requests_work_even_when_timers_are_disabled(self):
         scheduler = SnapshotScheduler(Mock())
         try:
-            self.assertFalse(scheduler.schedule['provider_timers_enabled'])
-            self.assertTrue(all(task['scheduler'] == 'codex_automation' for task in scheduler.provider_tasks()))
+            self.assertTrue(scheduler.schedule['provider_timers_enabled'])
+            scheduler.schedule['provider_timers_enabled'] = False
+            self.assertTrue(all(task['scheduler'] == 'manual' for task in scheduler.provider_tasks()))
             self.assertIsNone(scheduler._due_provider(10**12))
             for provider in ('codex', 'bigmodel', 'minimax', 'manual_reset'):
                 scheduler.request_provider(provider)
@@ -79,9 +80,9 @@ class SnapshotStoreTest(unittest.TestCase):
     def test_provider_timer_setting_requires_a_boolean_and_drives_due_tasks(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'refresh-schedule.json'
-            for configured, expected in (({}, False), ({'provider_timers_enabled': True}, True),
+            for configured, expected in (({}, True), ({'provider_timers_enabled': True}, True),
                                          ({'provider_timers_enabled': False}, False),
-                                         ({'provider_timers_enabled': 1}, False)):
+                                         ({'provider_timers_enabled': 1}, True)):
                 path.write_text(json.dumps(configured), encoding='utf-8')
                 self.assertIs(expected, load_schedule(path)['provider_timers_enabled'])
 
@@ -89,9 +90,11 @@ class SnapshotStoreTest(unittest.TestCase):
             scheduler = SnapshotScheduler(Mock(), path)
             try:
                 self.assertEqual('workbench', scheduler.provider_tasks()[0]['scheduler'])
-                due_at = time.time() + 7200
-                self.assertEqual(['codex', 'bigmodel', 'minimax', 'manual_reset'],
-                                 [scheduler._due_provider(due_at) for _ in range(4)])
+                due_at = time.time() + 25000
+                providers=list(scheduler.schedule['provider_tasks'])
+                self.assertTrue({'manual_reset','model_catalog','reset_reminders','codex','minimax'} <= set(providers))
+                self.assertEqual(providers,[scheduler._due_provider(due_at) for _ in providers])
+                self.assertIsNone(scheduler._due_provider(due_at))
             finally:
                 scheduler.close()
 

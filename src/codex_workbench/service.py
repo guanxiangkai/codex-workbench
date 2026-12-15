@@ -174,6 +174,17 @@ class Workbench:
         path is the sole periodic network entry and does not trigger a second
         refresh while collecting ``other_accounts``.
         """
+        if not self._closing and provider == 'model_catalog':
+            report=self.model_refresh.refresh_directory()
+            if not self.collect_snapshot('models'):
+                raise ValueError('model_snapshot_unavailable')
+            return dict(report, provider=provider)
+        if not self._closing and provider == 'reset_reminders':
+            from .reset_confirmed import deliver, notify
+            state=self._snapshot_state('accounts')
+            items=state.get('reset_reminders',{}).get('items',[])
+            notices=deliver(self.data_dir, items, datetime.now(UTC), send=notify)
+            return {'provider':provider, 'sent':len(notices)}
         if provider not in {'bigmodel', 'minimax', 'codex', 'manual_reset'} or self._closing:
             return {'provider': provider, 'refreshed': 0}
         if provider == 'manual_reset':
@@ -184,12 +195,17 @@ class Workbench:
                 raise ValueError('manual_reset_analysis_unavailable')
             seed = cached_accounts[0] if cached_accounts else {}
             analysis = self.reset_analyzer.force_refresh(seed)
-            accounts = [dict(account, reset_analysis=analysis) for account in cached_accounts]
+            # Quota may have changed during a slow public fetch. Never republish the old window.
+            accounts = [dict(account, reset_analysis=analysis) for account in self.native.accounts(cached_only=True)]
             published = self.collect_snapshot('accounts', accounts=accounts)
             state = 'error' if analysis.get('error') and not analysis.get('last_success_at') else ('stale' if analysis.get('error') else 'ready')
             if analysis.get('error') or not published:
                 raise ValueError('manual_reset_analysis_unavailable')
-            return {'provider': provider, 'state': state, 'refreshed': len(cached_accounts), 'error': analysis.get('error')}
+            # Only this worker may start a browser. Readers merge completed reviews by batch ID.
+            from .reset_web import supplement
+            web_count = supplement(self.data_dir) if not self._closing else 0
+            return {'provider': provider, 'state': state, 'refreshed': len(cached_accounts),
+                    'web_reviews': web_count, 'error': analysis.get('error')}
         if provider == 'codex':
             # NativeRead is the only owner of the official Codex RPC and its
             # account snapshot persistence. Refresh once, then publish the
@@ -225,7 +241,7 @@ class Workbench:
     def _snapshot_state(self,view,context=None,provider=None):
         context=context if context is not None else self.source_versions.context()
         entry=self.snapshots.get(context,view)
-        if view=='accounts' and isinstance(self.native,NativeRead):
+        if view=='accounts' and self.snapshot_scheduler is None and isinstance(self.native,NativeRead):
             cached=self.native.accounts(cached_only=True)
             if any(a.get('email') for a in cached) and (entry is None or not any(a.get('email') for a in entry.get('data',{}).get('accounts',[]))):
                 value=self._apply_profiles({'view':view,'read_only':True,'accounts':cached,'status':{'state':'ok'}},view)
@@ -234,13 +250,14 @@ class Workbench:
         providers = {'codex'} if view == 'accounts' else ({'bigmodel', 'minimax'} if view == 'other_accounts' else set())
         if provider in providers:providers = {provider}
         provider_error = False
+        if view == 'models':
+            providers = {'model_catalog'}
         if self.snapshot_scheduler is not None:
             with self.snapshot_scheduler.lock:
                 refreshing=(context,view) in self.snapshot_scheduler.requested or (context,view) in self.snapshot_scheduler.running
                 refreshing = refreshing or bool(providers & (self.snapshot_scheduler.provider_requested | self.snapshot_scheduler.provider_running))
                 provider_error = any(self.snapshot_scheduler.provider_errors.get(p) for p in providers)
         if entry is None:
-            if self.snapshot_scheduler is not None:self.snapshot_scheduler.touch(view)
             error=self.snapshot_errors.get((context,view))
             snapshot={'state':'error' if error else 'pending','updated_at':None,'refreshing':True}
             if error:snapshot['error']=error
@@ -398,7 +415,7 @@ class Workbench:
             return self._account_service
 
     def state(self,view=DEFAULT_VIEW,*,snapshot_context=None,**filters):
-        """页面状态只投影本机快照；首次读取排入后台采集。"""
+        """只投影工作台快照。普通读取和轮询不触发后台采集。"""
         if view not in {m['id'] for m in MODULES}:raise ValueError('页面不存在')
         result=self._snapshot_state(view,snapshot_context,provider=filters.get('provider'))
         if view=='models':result={**result,'model_refresh':self.model_refresh.status()}
@@ -417,6 +434,8 @@ class Workbench:
             if requested_provider not in {'codex', 'bigmodel', 'minimax', 'manual_reset'} or view != expected:
                 raise ValueError('额度刷新视图与供应商不匹配')
             requested_providers = [requested_provider]
+        elif refresh and view == 'models':
+            requested_providers = ['model_catalog']
         elif refresh and view == 'accounts':
             requested_providers = ['codex']
         elif refresh and view == 'other_accounts':
@@ -424,7 +443,7 @@ class Workbench:
             requested_providers = sorted({a.get('provider_id') for a in directory.get('accounts', [])} & {'bigmodel', 'minimax'})
         if self.snapshot_scheduler is not None:
             for provider in requested_providers:self.snapshot_scheduler.request_provider(provider)
-            self.snapshot_scheduler.touch(view,refresh=refresh and not requested_providers)
+            if refresh:self.snapshot_scheduler.touch(view,refresh=not requested_providers)
         value=self.state(view,snapshot_context=context,**filters)
         if self.source_versions.context()!=context:raise ValueError('账户环境已变化，请重新读取')
         current=self._snapshot_revision(value)

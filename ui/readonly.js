@@ -325,7 +325,7 @@ class Bridge{
  async open(url){if(!nativeUrl(url))throw Error('原生会话地址无效');if(this.embedded)return this.rpc('ui/open-link',{url});const a=document.createElement('a');a.href=url;a.click();}
  async openLogin(url,popup=null){if(!/^https:\/\/(?:auth\.openai\.com|auth0\.openai\.com|chatgpt\.com)(?:\/|$)/.test(url))throw Error('官方登录地址无效');if(this.embedded)return this.rpc('ui/open-link',{url});if(popup&&!popup.closed){popup.location.replace(url);return;}const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.click();}
 }
-const s={page:Object.hasOwn(PAGES,INITIAL_PAGE)?INITIAL_PAGE:(WORKBENCH_MODULES[0]?.id||'accounts'),data:{},query:'',section:'',project:'',session:'',folder:'',kind:'',modelProvider:'',modelStatus:'',modelMoreLoading:false,modelMoreError:'',modelRefreshStarting:false,accountProvider:'',collapsedFolders:new Set(),loading:false,syncing:false,usageRefreshing:false,error:'',seq:0,detail:null,detailSeq:0,revealed:new Map(),fieldBusy:false,scope:'global'};
+const s={page:Object.hasOwn(PAGES,INITIAL_PAGE)?INITIAL_PAGE:(WORKBENCH_MODULES[0]?.id||'accounts'),data:{},query:'',section:'',project:'',session:'',folder:'',kind:'',modelProvider:'',modelStatus:'',modelMoreLoading:false,modelMoreError:'',modelRefreshStarting:false,predictionRefreshing:false,accountProvider:'',collapsedFolders:new Set(),loading:false,syncing:false,usageRefreshing:false,error:'',seq:0,detail:null,detailSeq:0,revealed:new Map(),fieldBusy:false,scope:'global'};
 const root=document.getElementById('app');const bridge=new Bridge();let abort,snapshotPollTimer,resetCountdownTimer,snapshotPollAttempts=0;
 // 保存状态独立于列表读取，切页和刷新不会重放写入。
 s.accountSaving=null;
@@ -441,7 +441,7 @@ function updateResetCountdown(){
 }
 function resetReminderView(data={}){
  const a=data.reset_analysis||{}, c=a.collection, items=A(data.reset_reminders?.items);
- if(!c&&!items.length&&!a.model_reviews)return '';
+ if(!c&&!items.length&&!a.model_reviews&&!data.accounts?.length)return '';
  const reports=A(a.model_reviews).filter(Boolean);
  const votes={present:'发现预告',none:'未见预告',unknown:'尚未确认'};
  const grouped=new Map();
@@ -456,7 +456,7 @@ function resetReminderView(data={}){
  const modelText=successful.length?successful.join('、'):a.model|| (a.model_status==='unavailable'?'主模型暂不可用，等待复核':'仅根据来源与历史估计');
  const rows=items.map(item=>`<li data-level="${item.level==='urgent'?'urgent':'early'}"><strong>${E(String(item.title||'额度提醒'))} · ${E(fmtResetDate(item.at,true))}</strong><span>${E(String(item.detail||''))}</span></li>`).join('');
  return `<section class="reset-steps" aria-label="重置预测三步">
- <div class="reset-step"><strong>1 收集资料</strong><span>${collected}</span>${resetEvidenceView(a)}</div>
+ <div class="reset-step"><strong>1 收集资料</strong><span>${collected}</span><button id="refresh-prediction" class="soft" ${s.predictionRefreshing?'disabled':''}>${s.predictionRefreshing?'更新中…':'更新预测'}</button>${resetEvidenceView(a)}</div>
  <div class="reset-step"><strong>2 AI 分析</strong><span>${E(modelText)}</span><span>${E(a.consensus||'等待分析结果')}</span><details><summary>模型判断对比${a.model_conflict?' · 结论有分歧':''}</summary><ul>${reviews||'<li>尚无模型结果</li>'}</ul><small>优先使用 MiniMax。模型意见不增加信源数量。</small></details></div>
  <div class="reset-step reset-step-reminder"><strong>3 重置提醒</strong><span>${items.length?`当前有 ${items.length} 条提醒`:'当前没有到期提醒'}</span><details><summary>查看提醒规则</summary><p>官方读数显示周额度恢复、新增重置券，或查到已执行的明确原帖时，立即提醒。无需等待模型意见。</p><p>周额度剩余至少 10% 或重置券即将到期，提前 24 小时和 3 小时提醒。</p><p>人工重置须有明确时间。第三方预告还需两个模型确认。证据分达到 55% 提前 12 小时提醒一次，达到 80% 提前 24 小时和 3 小时提醒。历史估计或来源冲突时暂停提醒。</p></details></div>
  ${rows?`<ul class="reset-due">${rows}</ul>`:''}</section>`;
@@ -682,7 +682,23 @@ function scheduleSnapshotPoll(page){
   if(account?.profile_observed_at&&account.profile_observed_at!==capture.previous){s.profileCapture=null;render();message('官网资料已更新');}
  }
  const waiting=s.profileCapture?.view===page||(page==='models'&&s.data.model_refresh?.running),snapshot=s.data.status?.snapshot;
- if((!waiting&&(!snapshot||(!snapshot.refreshing&&snapshot.state!=='pending')||snapshotPollAttempts>=30))||document.hidden||s.detail||s.page!==page)return;
+ if(document.hidden||s.detail||s.page!==page)return;
+ if(!waiting&&(!snapshot||(!snapshot.refreshing&&snapshot.state!=='pending')||snapshotPollAttempts>=120)){
+  if(!snapshot||!['accounts','other_accounts','models'].includes(page))return;
+  // Read the workbench's cached results. Only explicit actions may request a source refresh.
+  clearTimeout(snapshotPollTimer);
+  snapshotPollTimer=setTimeout(()=>{
+   if(document.hidden||s.page!==page||s.detail)return;
+   if(s.syncing||s.predictionRefreshing||s.accountSaving||s.accountChecking||s.modelMoreLoading||
+      s.data.pagination?.page>1||document.activeElement?.matches?.('input,textarea,select,[contenteditable]')||
+      document.querySelector?.('dialog[open],[role="dialog"],details[open]')){
+    scheduleSnapshotPoll(page);return;
+   }
+   snapshotPollAttempts=0;
+   load({poll:true,refresh:false});
+  },60000);
+  return;
+ }
  clearTimeout(snapshotPollTimer);snapshotPollTimer=setTimeout(()=>{if(!document.hidden&&s.page===page&&!s.detail){snapshotPollAttempts++;load({poll:true});}},waiting?5000:2000);
 }
 function render(){
@@ -730,6 +746,32 @@ async function setDefaultAccount(id){
   }
  }
 }
+function predictionTask(response){
+ const tasks=response?.provider_tasks;
+ return Array.isArray(tasks)?tasks.find(task=>task.id==='manual_reset'):tasks?.manual_reset;
+}
+function predictionBusy(response){
+ const task=predictionTask(response);
+ return !!task&&(task.queued||task.running||['queued','running'].includes(task.state));
+}
+async function refreshPrediction(){
+ if(s.predictionRefreshing||s.syncing||s.page!=='accounts')return;
+ s.predictionRefreshing=true;s.error='';render();
+ const args={view:'accounts',provider:'manual_reset'};
+ try{
+  let response=await bridge.tool('workbench_sync',{...args,refresh:true});
+  for(let attempt=0;attempt<90&&predictionBusy(response);attempt++){
+   await new Promise(resolve=>setTimeout(resolve,2000));
+   if(s.page!=='accounts'||document.hidden)return;
+   response=await bridge.tool('workbench_sync',{...args,revision:response.revision,refresh:false});
+  }
+  if(s.page!=='accounts'||document.hidden)return;
+  await load({poll:true});
+  if(predictionBusy(response))message('工作台仍在更新预测，稍后可查看结果');
+  else if(predictionTask(response)?.state==='error')message('预测更新未完成，已保留上次结果');
+ }catch(error){if(s.page==='accounts')s.error=error.message;}
+ finally{s.predictionRefreshing=false;if(s.page==='accounts')render();}
+}
 async function load({cursor,session,refresh=false,poll=false,append=false}={}){
  if(append&&(s.page!=='models'||s.detail||s.syncing||!s.data.pagination||s.data.pagination.page>=s.data.pagination.pages))return;
  if(s.page==='accounts'&&s.accountSaving!==null)return;
@@ -756,7 +798,7 @@ async function load({cursor,session,refresh=false,poll=false,append=false}={}){
   if(append&&cacheContext!==null&&cacheContext!==response.context)throw Object.assign(Error('账户环境已变化，请重新读取模型'),{clearCache:true});
   if(cacheContext!==null&&cacheContext!==response.context){viewCache.clear();cached=null;s.data={};s.detail=null;clearSecrets();}
   cacheContext=response.context;
-  if(!cached&&!response.reset){response=await bridge.tool('workbench_sync',{...args,refresh:shouldRefresh},abort.signal);if(seq!==s.seq||page!==s.page)return;}
+  if(!cached&&!response.reset){response=await bridge.tool('workbench_sync',{...args,refresh:false},abort.signal);if(seq!==s.seq||page!==s.page)return;}
   // 手动刷新只轮询本地快照；采集及原子 JSON 写入结束前不替换可见数据。
   if(usageRefresh){
    let attempt=0;
@@ -803,6 +845,7 @@ function bind(){
  document.getElementById('model-load-retry')?.addEventListener('click',()=>load({append:true}));
  document.getElementById('refresh-models')?.addEventListener('click',refreshModels);
  document.getElementById('refresh-usage')?.addEventListener('click',()=>load({refresh:true}));
+ document.getElementById('refresh-prediction')?.addEventListener('click',refreshPrediction);
  document.getElementById('account-create')?.addEventListener('click',()=>createAccount());
  document.querySelectorAll('[data-account-login]').forEach(button=>button.onclick=()=>loginAccount(button.dataset.accountLogin));
  document.querySelectorAll('[data-account-status]').forEach(button=>button.onclick=()=>checkAccount(button.dataset.accountStatus));
@@ -828,7 +871,7 @@ document.querySelectorAll('[data-folder]').forEach(b=>b.onclick=()=>{s.folder=b.
 document.getElementById('clear-folder')?.addEventListener('click',()=>{s.folder='';render();});
 for(const kind of ['model'])document.querySelectorAll('[data-'+kind+']').forEach(b=>b.onclick=()=>detail(kind,b.dataset[kind]));
 document.getElementById('back')?.addEventListener('click',()=>{const trigger=s.detail?.trigger;clearSecrets();s.detail=null;s.error='';render();[...document.querySelectorAll('[data-model]')].find(b=>b.dataset.model===trigger)?.focus({preventScroll:true});});}
-window.__workbenchReadonlyTest={observeModelRefresh,modelAvailability,modelRefreshProgress,providerStyle,accountProviders,accountUsage,otherAccountCard,otherAccountsView,modelProviders,compactModelSearch,modelMatches,modelsView,CARD_THEMES,SKILL_THEMES,skillTheme,knowledgeTheme,cardSymbol,chineseTitle,accountTitle,avatarMarkup,profileUpdateButton,accountView,resetAnalysisView,resetCountdown,setQuery:value=>{s.query=String(value??'');},entryTitle,folderPath,filteredConfigurations,configType,configTypeLabel,orderedAccounts,automaticField,nativeUrl,duration,resetTime,findText,payloadRoot,fieldPaths,fieldValue,foldersIn,readResult,color,entityIcon,entityTag,applySync,canonicalKey,timestamp,recordTimestamp,newestRecords,pendingSnapshot,defaultAccountMessage};
+window.__workbenchReadonlyTest={predictionBusy,observeModelRefresh,modelAvailability,modelRefreshProgress,providerStyle,accountProviders,accountUsage,otherAccountCard,otherAccountsView,modelProviders,compactModelSearch,modelMatches,modelsView,CARD_THEMES,SKILL_THEMES,skillTheme,knowledgeTheme,cardSymbol,chineseTitle,accountTitle,avatarMarkup,profileUpdateButton,accountView,resetAnalysisView,resetCountdown,setQuery:value=>{s.query=String(value??'');},entryTitle,folderPath,filteredConfigurations,configType,configTypeLabel,orderedAccounts,automaticField,nativeUrl,duration,resetTime,findText,payloadRoot,fieldPaths,fieldValue,foldersIn,readResult,color,entityIcon,entityTag,applySync,canonicalKey,timestamp,recordTimestamp,newestRecords,pendingSnapshot,defaultAccountMessage};
 // 隐藏时只清理秘密，公共目录读取继续收尾；避免取消后永远停在忙状态。
 window.addEventListener('pagehide',()=>{clearSnapshotPoll();s.seq++;abort?.abort();s.loading=false;s.syncing=false;s.modelMoreLoading=false;clearSecrets();render();modelLoadObserver?.disconnect();clearTimeout(resetCountdownTimer);resetCountdownTimer=null;});
 window.addEventListener('pageshow',event=>{updateResetCountdown();if(event.persisted&&!s.detail&&!s.syncing)load();});

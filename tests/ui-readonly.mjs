@@ -140,9 +140,16 @@ console.log('模型刷新完成提示：10 秒消失，历史作业和重复快�
 const rguide=h.accountView({accounts:[{id:'a',login_status:'ready'}],
  reset_reminders:{policy:'官方窗口',items:[{title:'周额度将重置',level:'urgent',detail:'<script>bad</script>',at:'2030-03-01T00:00:00Z'}]},
  reset_analysis:{model:'MiniMax',confidence_kind:'evidence_score',confidence:.65,
+ collection:{total:7,available:6,observed_at:'2030-02-28T00:00:00Z'},model_reviews:[{model:'MiniMax',signal:'present',status:'ok',summary:'存在公开信号'}],model_conflict:false,
  confidence_breakdown:{independent_sources:2,coverage:.8,time_precision:.9},
  historical_prediction:{backtest:{hits:3,total:6}},
  evidence:[{source:'codex_observatory',url:'https://codex.gussuriworks.com/api/current'},{source:'bad',url:'javascript:alert(9)'}]}});
 assert.match(rguide,/周额度将重置/);assert.match(rguide,/data-level="urgent"/);
+assert.match(rguide,/id="refresh-prediction"/);assert.match(rguide,/更新预测/);
+assert.match(rguide,/1 收集资料/);assert.match(rguide,/6 \/ 7 个固定来源/);assert.match(rguide,/2 AI 分析/);assert.match(rguide,/模型判断对比/);assert.match(rguide,/3 重置提醒/);
 assert.match(rguide,/MiniMax/);assert.match(rguide,/3\/6（50%）/);assert.match(rguide,/80% \/ 90%/);
 assert.match(rguide,/Codex Observatory/);assert.doesNotMatch(rguide,/<script>|javascript:alert/);
+
+assert.equal(h.predictionBusy({provider_tasks:[{id:'manual_reset',state:'ready'}]}),false);
+assert.equal(h.predictionBusy({provider_tasks:[{id:'codex',state:'running'}]}),false);
+assert.equal(h.predictionBusy({provider_tasks:[{id:'manual_reset',state:'queued'}]}),true);

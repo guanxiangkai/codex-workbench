@@ -92,6 +92,7 @@ class ModelRefresh:
         self.resources_dir=Path(resources_dir);self.data_dir=Path(data_dir)
         self.path=self.data_dir/'model-refresh.json';self.lock_path=self.data_dir/'model-refresh.lock'
         self.notify=notify;self.discoverer=discoverer;self.verifier=verifier
+        self.catalog_guard=threading.Lock()
         self.mutex=threading.RLock();self.thread=None;self.stopping=threading.Event()
         self.processes=ProbeProcesses()
 
@@ -136,12 +137,21 @@ class ModelRefresh:
                 raise
             return dict(value)
 
-    def _run(self, fd, value):
-        def update(**changes):
-            with self.mutex:
-                value.update(changes);self._save(value)
-            if not self.stopping.is_set():self.notify()
-        try:
+    def refresh_directory(self):
+        """Refresh the public directory without consuming metered model probes."""
+        if self.stopping.is_set() or self.status().get('running'):
+            return {'state':'busy', 'refreshed':0}
+        progress={'added':0, 'removed':0, 'providers':{}}
+        self._discover_catalog(progress, lambda: None)
+        states=[row.get('state') for row in progress['providers'].values()]
+        state=('idle' if not states else 'error' if all(t=='failed' for t in states)
+               else 'partial' if any(t in {'failed','partial'} for t in states) else 'ready')
+        return {'state':state, 'refreshed':sum(t not in ('failed','discovering') for t in states),
+                'added':progress['added'], 'removed':progress['removed']}
+
+    def _discover_catalog(self, value, update):
+        # A manual full validation and a timed discovery share one writer.
+        with self.catalog_guard:
             for provider in SOURCES:
                 if self.stopping.is_set():return
                 try:
@@ -155,6 +165,16 @@ class ModelRefresh:
                 except (OSError,ValueError,KeyError,TypeError):
                     value['providers'][provider]={'state':'failed','error':'官方目录暂时无法读取，保留已有模型'}
                 update()
+            return list(SOURCES)
+
+    def _run(self, fd, value):
+        def update(**changes):
+            with self.mutex:
+                value.update(changes);self._save(value)
+            if not self.stopping.is_set():self.notify()
+        try:
+            providers=self._discover_catalog(value, update)
+            if self.stopping.is_set():return
             models=[m for m in registered_models(self.resources_dir,self.data_dir)
                     if m.get('provider_id') in SOURCES and m.get('validation_status') != 'paused']
             update(state='validating',total=len(models))

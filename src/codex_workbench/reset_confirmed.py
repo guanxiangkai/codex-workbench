@@ -1,13 +1,17 @@
 """Local evidence independent of model availability. No private data in notifications."""
 import fcntl
 import hashlib
+import json
+from pathlib import Path
+import selectors
+import threading
 import re
 import subprocess
 import sys
 from datetime import timedelta
 
 from .reset_batch import load_file, save_file
-from .reset_reminders import _fresh, _percent, instant
+from .reset_reminders import BEIJING, _fresh, _percent, due_items, instant
 
 FILE = 'reset-confirmed.json'
 
@@ -87,15 +91,73 @@ def recent(directory, now):
             and instant(x.get('expires')) and instant(x['expires']) > now]
 
 
+def _banner(text):
+    """A non-key panel reports whether WindowServer marked it visible."""
+    script = Path(__file__).with_name('reset_banner.js')
+    process = subprocess.Popen(['/usr/bin/osascript','-l','JavaScript', str(script), text],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            if selector.select(4):
+                result = json.loads(process.stdout.readline(200))
+                if result.get('visible') is True and result.get('key') is False:
+                    # Reap the process without blocking quota reads while the panel is up.
+                    threading.Thread(target=process.wait, daemon=True).start()
+                    return True
+    except (ValueError, AttributeError, OSError):
+        pass
+    finally:
+        process.stdout.close()
+    process.kill()
+    process.wait()
+    return False
+
+
 def notify(text):
-    if sys.platform == 'darwin':
-        subprocess.run(['/usr/bin/osascript', '-e', 'on run argv', '-e',
-                        'display notification (item 1 of argv) with title "Codex 工作台"',
-                        '-e', 'end run', text], timeout=5, capture_output=True, check=True)
+    if sys.platform != 'darwin':
+        raise OSError('desktop_notifications_unavailable')
+    try:
+        if _banner(text):
+            return 'visible'
+    except (OSError, subprocess.SubprocessError):
+        pass
+    subprocess.run(['/usr/bin/osascript', '-e', 'on run argv', '-e',
+                    'display notification (item 1 of argv) with title "Codex 工作台"',
+                    '-e', 'end run', text], timeout=5, capture_output=True, check=True)
+    return 'submitted'
+
+
+def deliver(directory, items, now, *, send=None, claim=False):
+    """Serialize delivery across fast events and background scans. A failed
+    notification stays eligible for the next scan. Never log account data.
+    """
+    if not items:
+        return []
+    path = directory / 'reset-reminders.json'
+    with (directory / 'reset-reminders.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        seen = {key: value for key, value in load_file(path).items()
+                if isinstance(value, dict) and instant(value.get('at')) and instant(value['at']) > now}
+        due = due_items(items, seen, now)
+        messages = []
+        for item in due:
+            stamp = instant(item['at']).astimezone(BEIJING)
+            messages.append(f"{item['title']} · {stamp:%m月%d日 %H:%M}（北京时间） {item['detail']}")
+        receipt = send('\n'.join(messages)) if send and messages else None
+        if (send or claim) and messages:
+            for item in due:
+                seen[item['event_id']] = {'level':item['level'], 'at':item.get('expires') or item['at'],
+                                          'sent_at':now.isoformat(), 'channel':'desktop' if send else 'claimed'}
+                if receipt in ('visible','submitted'):
+                    seen[item['event_id']]['presentation'] = receipt
+            save_file(path, seen)
+        return messages
+
 
 
 def publish(directory, candidates, now, send=notify):
-    """Persist for the workbench and the official heartbeat before attempting a banner."""
+    """Persist evidence first, then notify through the same workbench delivery ledger."""
     try:
         candidates = list(candidates)
         if not candidates:
@@ -108,7 +170,7 @@ def publish(directory, candidates, now, send=notify):
                 return
             current.update(new)
             save_file(directory / FILE, {'items': list(current.values())[-24:]})
-        send('\n'.join(x['title'] + '。' + x['detail'] for x in new.values()))
+        deliver(directory, list(new.values()), now, send=send)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         # An unavailable notification center must never invalidate a captured snapshot.
         return

@@ -10,9 +10,9 @@
 
 「Codex 账户」页展示以下三个步骤。
 
-1. 收集资料。工作台启用定时采集后，默认每半小时读取 [Tibo 的 X](https://x.com/thsottiaux/with_replies)、[Codex Resets](https://codex-resets.com/zh-CN)、[Codex Radar](https://codexradar.com/)、[Reset Today](https://codexreset.today/reset-status.json)、[Codex Observatory](https://codex.gussuriworks.com/api/current?locale=zh)、[X 转录](https://codexreset.live/tibo/x) 和 [Telegram 社区](https://t.me/s/ResetAlerts)。最多追查两条 X 原帖。按原帖 ID 合并转载，保留来源缺失和时间冲突。
-2. AI 分析。优先选用目录中通过验证的 MiniMax 等外部模型，失败时替换。共享额度已用尽时跳过同一凭据下的候选。工作台需要两个不同模型对同一批资料做判断。外部网页模型可以补足缺少的判断。Codex 仅负责调度和通知。只允许向外部模型传公开材料。模型投票不增加独立信源数量。
-3. 重置提醒。工作台每 15 分钟通过官方接口读取额度。同一账户可用券增加、跨周后额度上升，或周额度一次回升至少 10 个百分点且达到 90% 时，提示实测变化。近期 X 原帖明确宣布重置时提示核对个人读数。以上事件在本机保留三小时，macOS 会尝试立即显示横幅。
+1. 收集资料。工作台后台在每小时第 12 和 42 分钟读取 [Tibo 的 X](https://x.com/thsottiaux/with_replies)、[Codex Resets](https://codex-resets.com/zh-CN)、[Codex Radar](https://codexradar.com/)、[Reset Today](https://codexreset.today/reset-status.json)、[Codex Observatory](https://codex.gussuriworks.com/api/current?locale=zh)、[X 转录](https://codexreset.live/tibo/x) 和 [Telegram 社区](https://t.me/s/ResetAlerts)。最多追查两条 X 原帖。按原帖 ID 合并转载，保留来源缺失和时间冲突。
+2. AI 分析。优先选用目录中通过验证的 MiniMax 等外部模型，失败时替换。共享额度已用尽时跳过同一凭据下的候选。工作台需要两个不同模型对同一批资料做判断。如不足两份判断，工作台通过独立后台浏览器向已验证的第三方网页模型补齐。分析不使用 Codex 模型。只允许向外部模型传公开材料。模型投票不增加独立信源数量。
+3. 重置提醒。工作台每 15 分钟通过官方接口读取额度。同一账户可用券增加、跨周后额度上升，或周额度一次回升至少 10 个百分点且达到 90% 时，提示实测变化。近期 X 原帖明确宣布重置时提示核对个人读数。以上事件在本机保留三小时，macOS 会尝试立即显示不抢焦点的横幅。
 
 预告必须有核实过的时间和时区。第三方预告还需至少两个模型确认。证据分综合来源质量、来源独立性、采集覆盖和时间精度，不能解读成事件概率。同源转述、历史估算、未证实的社区消息或模型给出的时间都不足以单独触发预告。
 
@@ -22,10 +22,23 @@
 | 证据分达到 55% 且低于 80% | 提前 12 小时一次 |
 | 本周额度剩余至少 10%，或可用重置券即将到期 | 提前 24 小时和 3 小时 |
 
-时间为北京时间。普通提醒在夜间有足够处理时间时顺延，紧急提醒照常发送。每个事件的每个阶段只领取一次。工作台不会自动用券、消耗剩余额度或切换账户。
+时间为北京时间。普通提醒在夜间有足够处理时间时顺延，紧急提醒照常发送。同一事件在同一阶段只发送一次。工作台不会自动用券、消耗剩余额度或切换账户。
 
-### 本机 Codex 自动化接口
+### 工作台服务负责调度
 
-使用捆绑 Python 运行 `scripts/check_reset_reminders.py`。默认仅读取到期提醒。只有投递任务使用 `--claim` 领取并记录阶段。需要另行启用本机 Codex 自动化，保持设备在线和工作台后台可运行。睡眠、网络或系统通知设置可延迟提醒。
+工作台服务独立运行时，Codex 页面只读取本机快照。关闭页面不会中止后台任务。页面上的主动刷新将查询请求提交到工作台。无需添加 Codex 定时任务。
 
-`--brief` 返回公开短摘、批次、目录模型和所缺判断数。仅在缺少判断时交给已授权的外部网页模型。用独立参数 `--review BATCH CHANNEL SIGNAL SUMMARY` 写回其原始结构化结果。通道仅限 `deepseek-web`、`qianwen-web`、`doubao-web`、`kimi-web`。判断值为 `present`、`none` 或 `unknown`，按有明确未来时间的人工重置预告判定。过期、批次不符或重复通道的结果不会增加票数。网页结果无权设置通知时间或分数。
+- 每 15 分钟刷新 Codex 和其他账户的额度，每 6 小时重新发现模型。例行发现不会逐个调用付费模型，完整验证仍需手动触发。
+- 每半小时采集和分析重置资料。优先调用目录中的 MiniMax，第二路优先选其他模型。已知共用额度耗尽时跳过相应候选。
+- 每分钟复查到期提醒。确认额度恢复等事件后立即尝试投递。横幅显示约 12 秒，无法确认显示时改用 macOS 系统通知。投递记录中的 `visible` 表示系统报告工作台横幅可见且未抢焦点，`submitted` 只表示已提交系统通知。
+- 运行进度保存在数据目录的 `workbench-jobs.json`，重启后补查错过的时段。设备休眠、后台服务停止、网络和系统通知权限可能影响送达。
+
+### 网页模型与提醒自检
+
+网页补充通道使用本机已登记的 `model-route` 与 `model-delegation`，可通过环境变量 `WORKBENCH_MODEL_TOOLS` 指定两个工具所在的脚本目录。需要现有的捆绑 Node、Playwright 和受支持的浏览器。浏览器使用独立临时会话，只操作公开页面的输入框和答复区域，不读取个人浏览器的凭据。遇到登录、验证码、协议确认或提交状态不明时，保留状态并尝试其他合格通道。无可用网页时保留目录判断和原始证据，提示尚缺的判断数。
+
+使用捆绑 Python 运行 `scripts/check_reset_reminders.py`。不带参数时只读取到期提醒。
+
+- `--test` 用隔离的模拟数据尝试显示一次标有测试编号的真实桌面提醒，复查同一事件是否重复投递。不会修改实际额度和提醒台账。
+- `--trial zhipu-web kimi-web` 在本机用公开合成短摘分别验证已登记的网页。也可指定 `deepseek-web`、`qianwen-web`、`wenxin-web` 和 `doubao-web`。只有经当前路由授权、且在本机测试通过的通道会参与工作台后台分析。试验结果只记录在本机 `reset-web-status.json`，不参与重置判断。
+- `--brief` 返回公开短摘、批次、已用目录模型和缺少的判断数。兼容导入入口 `--review BATCH CHANNEL SIGNAL SUMMARY` 只接受匹配批次的网页结果。判断值限 `present`、`none`、`unknown`，过期或重复结果不增加票数。网页模型不能设置通知时间或分数。

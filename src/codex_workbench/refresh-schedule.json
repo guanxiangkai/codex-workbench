@@ -17,6 +17,14 @@
     "manual_reset": {
       "interval_seconds": 1800,
       "phase_seconds": 720
+    },
+    "model_catalog": {
+      "interval_seconds": 21600,
+      "phase_seconds": 16500
+    },
+    "reset_reminders": {
+      "interval_seconds": 60,
+      "phase_seconds": 15
     }
   },
   "views": {
@@ -32,5 +40,6 @@
       "active_seconds": 600,
       "idle_seconds": 3600
     }
-  }
+  },
+  "provider_timers_enabled": true
 }

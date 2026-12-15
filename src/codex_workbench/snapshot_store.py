@@ -18,13 +18,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_SCHEDULE = {
     "version": 1,
-    "provider_timers_enabled": False,
+    "provider_timers_enabled": True,
     "active_window_seconds": 900,
     "provider_tasks": {
         "codex": {"interval_seconds": 900, "phase_seconds": 0},
         "bigmodel": {"interval_seconds": 900, "phase_seconds": 300},
         "minimax": {"interval_seconds": 900, "phase_seconds": 600},
         "manual_reset": {"interval_seconds": 1800, "phase_seconds": 720},
+        "model_catalog": {"interval_seconds": 21600, "phase_seconds": 16500},
+        "reset_reminders": {"interval_seconds": 60, "phase_seconds": 15},
     },
     "views": {
         "accounts": {"active_seconds": 60, "idle_seconds": 300},
@@ -170,6 +172,18 @@ class SnapshotScheduler:
         with self.lock:
             if self.thread is not None:
                 return
+            if self.schedule['provider_timers_enabled']:
+                # On first start or after an offline period, recover missed jobs once.
+                from .reset_batch import load_file
+                saved = load_file(self.service.data_dir / 'workbench-jobs.json')
+                for name, slot in self.provider_last_slot.items():
+                    last = saved.get(name, {})
+                    if not isinstance(last, dict) or last.get('slot') != slot:
+                        self.provider_last_slot[name] = slot - 1
+                    elif isinstance(last.get('completed'), (int,float)):
+                        self.provider_last_completed[name] = last['completed']
+                        self.provider_states[name] = last.get('state','idle')
+                        self.provider_results[name] = last.get('result',{})
             self.thread = threading.Thread(target=self._run, name="workbench-snapshots", daemon=True)
             self.thread.start()
 
@@ -182,7 +196,7 @@ class SnapshotScheduler:
         self.workers.shutdown(wait=False, cancel_futures=True)
 
     def provider_tasks(self) -> list[dict]:
-        """Expose quota and manual-reset jobs for native automation polling.
+        """Expose workbench-owned task progress for read-only clients.
 
         The scheduler owns cadence and de-duplication; the service supplies the
         provider-specific refresh callback. No credentials are returned here.
@@ -201,7 +215,7 @@ class SnapshotScheduler:
                            else self.provider_states.get(provider, 'idle')),
                  'result': deepcopy(self.provider_results.get(provider, {})),
                  'scheduler': ('workbench' if self.schedule.get('provider_timers_enabled', False)
-                               else 'codex_automation'),
+                               else 'manual'),
                  'queued': provider in self.provider_requested,
                  'error': self.provider_errors.get(provider),
                  'running': provider in self.provider_running}
@@ -280,6 +294,8 @@ class SnapshotScheduler:
         for provider in sorted(self.provider_requested):
             if provider not in self.provider_running:
                 self.provider_requested.discard(provider)
+                rule = self.schedule['provider_tasks'][provider]
+                self.provider_last_slot[provider] = int((wall - rule['phase_seconds']) // rule['interval_seconds'])
                 return provider
         if not self.schedule.get('provider_timers_enabled', False):
             return None
@@ -305,6 +321,7 @@ class SnapshotScheduler:
             except Exception as error:
                 # Keep the scheduler alive and expose a bounded diagnostic;
                 # credentials and provider response bodies never enter state.
+                self.provider_results[provider] = {}
                 self.provider_errors[provider] = type(error).__name__
                 self.provider_states[provider] = 'error'
             finally:
@@ -313,6 +330,21 @@ class SnapshotScheduler:
     def _finished_provider(self, provider: str) -> None:
         with self.lock:
             self.provider_running.discard(provider)
+            if self.schedule['provider_timers_enabled'] and not self.closed:
+                from .reset_batch import save_file, load_file
+                try:
+                    path = self.service.data_dir / 'workbench-jobs.json'
+                    entries = load_file(path)
+                    result = self.provider_results.get(provider, {})
+                    # Never persist source text, account identifiers or worker responses.
+                    entries[provider] = dict(slot=self.provider_last_slot[provider],
+                        completed=self.provider_last_completed.get(provider),
+                        state=self.provider_states.get(provider,'idle'),
+                        result={k:result[k] for k in ('refreshed','added','removed','sent','web_reviews')
+                                if type(result.get(k)) is int})
+                    save_file(path, entries)
+                except (ValueError, OSError, TypeError, AttributeError):
+                    self.provider_errors[provider] = 'checkpoint_unavailable'
             self.lock.notify_all()
 
     def _finished(self, key):

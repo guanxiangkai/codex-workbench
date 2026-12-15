@@ -1,18 +1,17 @@
-"""Codex scheduled check. Read only the running workbench and return redacted notices."""
+"""Workbench diagnostics and manual web-review import. Scheduling stays in the service."""
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
-import os
 from pathlib import Path
 import socket
-import sys
 import tempfile
+import secrets
+import sys
 from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from codex_workbench.reset_reminders import BEIJING, due_items, instant
+from codex_workbench.reset_confirmed import deliver
 
 
 def read_items(folder):
@@ -26,27 +25,41 @@ def read_items(folder):
 
 
 def check(folder, items, now, claim=False):
-    path = folder / "reset-reminders.json"
-    with (folder / "reset-reminders.lock").open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        seen = json.loads(path.read_text()) if path.is_file() else {}
-        seen = {key: value for key, value in seen.items() if instant(value['at']) > now}
-        notices = due_items(items, seen, now)
-        messages = []
-        for notice in notices:
-            at = instant(notice['at']).astimezone(BEIJING)
-            messages.append(f"{notice['title']} · {at:%m月%d日 %H:%M}（北京时间） {notice['detail']}")
-            seen[notice['event_id']] = {'level': notice['level'], 'at': notice.get('expires') or notice['at']}
-        if claim and notices:
-            with tempfile.NamedTemporaryFile('w', dir=folder, delete=False) as output:
-                json.dump(seen, output)
-            os.replace(output.name, path)
-    return messages
+    return deliver(folder, items, now, claim=claim)
+
+
+def send_test():
+    """One real system banner through the delivery path, isolated from real account data."""
+    from codex_workbench.reset_confirmed import publish, recent, restored, notify
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    def sample(minutes, amount):
+        return dict(id='fixture', email='test@example.invalid', login_status='ready',
+                    usage_refresh={'state':'ready'}, observed_at=(now-timedelta(minutes=minutes)).isoformat(),
+                    usage_windows={'primary': dict(windowDurationMins=10080, remainingPercent=amount,
+                                                   resetsAt=(now+timedelta(days=2)).isoformat())})
+    marker = str(1000 + secrets.randbelow(9000))
+    event, = restored([sample(15, 20)], [sample(0, 100)], now)
+    event.update(title='重置提醒测试 ' + marker, detail='模拟周额度恢复，真实额度未变。无需操作。')
+    sent = []
+    def transmit(body):
+        receipt = notify(body)
+        sent.append(marker)
+        return receipt
+    with tempfile.TemporaryDirectory(prefix='workbench-notice-') as root:
+        directory = Path(root)
+        publish(directory, [event], now, send=transmit)
+        deliver(directory, recent(directory, now), now, send=transmit)
+        record = json.loads((directory/'reset-reminders.json').read_text())[event['event_id']]
+        return {'test_id':marker, 'system_calls':len(sent), 'sent_at':record['sent_at'],
+                'duplicate_suppressed':len(sent)==1, 'channel':record['channel'],
+                'presentation':record.get('presentation')}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--claim', action='store_true', help='记录将由本次自动化发送的阶段')
+    parser.add_argument('--test', action='store_true', help='发送一次明确标注的系统测试提醒')
+    parser.add_argument('--trial', nargs='+', help='用公开合成短摘核对指定的已登记网页模型')
     parser.add_argument('--brief', action='store_true', help='公开资料短摘及批次号')
     parser.add_argument('--review', nargs=4, metavar=('BATCH', 'CHANNEL', 'SIGNAL', 'SUMMARY'))
     args = parser.parse_args()
@@ -54,6 +67,13 @@ if __name__ == '__main__':
                                else ".local/share/codex-workbench")
     try:
         from codex_workbench.reset_batch import request_review, record_review
+        if args.test:
+            print(json.dumps(send_test()))
+            sys.exit(0)
+        if args.trial:
+            from codex_workbench.reset_web import trial_channels
+            print(json.dumps(trial_channels(directory, args.trial)))
+            sys.exit(0)
         if args.brief:
             print(json.dumps(request_review(directory), ensure_ascii=False))
             sys.exit(0)
@@ -61,7 +81,7 @@ if __name__ == '__main__':
             record_review(directory, *args.review)
             print('{"accepted":true}')
             sys.exit(0)
-        result = check(directory, read_items(directory), datetime.now(timezone.utc), args.claim)
+        result = check(directory, read_items(directory), datetime.now(timezone.utc))
         print(json.dumps({'notices': result}, ensure_ascii=False))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         print('{"error":"workbench_not_ready"}')

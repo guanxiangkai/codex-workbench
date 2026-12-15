@@ -133,7 +133,7 @@ class ProofChecks(unittest.TestCase):
             self.assertIn('44% 升至 100%',calls[0])
             self.assertNotIn('private-id',calls[0])
             items = reminders([b],NOW,confirmed=recent(folder,NOW))['items']
-            self.assertEqual([1,0],[len(check(folder,items,NOW,True)) for _ in range(2)])
+            self.assertFalse(check(folder,items,NOW))  # already sent by the workbench
             self.assertFalse(recent(folder,NOW+timedelta(hours=4)))
 
     def test_original_author_and_time(self):

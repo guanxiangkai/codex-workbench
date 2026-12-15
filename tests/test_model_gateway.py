@@ -43,6 +43,12 @@ class GatewayTests(unittest.TestCase):
                 data = self.rfile.read(int(self.headers['Content-Length']))
                 owner.seen.append((self.path, json.loads(data), self.headers.get('Authorization')))
                 self.send_response(owner.reply_status)
+                if self.path == '/v1/alpha/search':
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    self.wfile.write(b'{"output":[]}')
+                    return
                 self.send_header('Content-Type', 'text/event-stream')
                 self.send_header('Connection', 'close')
                 self.send_header('Set-Cookie', 'synthetic=never-forward')
@@ -130,6 +136,27 @@ class GatewayTests(unittest.TestCase):
         body = self.body(generate=False)
         self.assertEqual(self.error_code(self.request(body)), 'prewarm_unsupported')
         self.assertIsNone(self.routes.lookup(body['client_metadata']['thread_id']))
+        self.assertEqual(self.seen, [])
+
+    def test_standalone_search_uses_current_account_without_thread_route(self):
+        body = {'commands': {'search_query': [{'q': 'synthetic search'}]},
+                'settings': {'external_web_access': True}}
+        with patch.object(self.routes, 'bind', side_effect=AssertionError('unexpected route')):
+            for account in ('a', 'b'):
+                self.default = account
+                status, data, headers = self.request(body, path='/v1/alpha/search', compressed=account == 'b')
+                self.assertEqual((status, json.loads(data), headers['Content-Type']), (200, {'output': []}, 'application/json'))
+                self.assertEqual(self.seen[-1], ('/v1/alpha/search', body, 'Bearer upstream-' + account))
+
+    def test_search_keeps_account_and_endpoint_boundaries(self):
+        body = {'commands': {'open': [{'ref_id': 'https://example.com'}]}}
+        path = '/v1/alpha/search'
+        self.assertEqual(self.request(body, path, {'Authorization': 'Bearer invalid'})[0], 401)
+        self.assertEqual(self.request(body, path, {'Origin': 'https://example.com'})[0], 403)
+        self.assertEqual(self.request(body, path + '/other')[0], 404)
+        self.assertEqual(self.request(body, '/v1/responses')[0], 409)
+        self.subjects['a'] = 'different-person'
+        self.assertEqual(self.error_code(self.request(body, path)), 'upstream_identity_mismatch')
         self.assertEqual(self.seen, [])
 
     def test_child_uses_current_default(self):

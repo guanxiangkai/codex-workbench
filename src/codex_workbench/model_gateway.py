@@ -1,4 +1,4 @@
-"""本机 Responses HTTP 网关；透传模型协议，账户认证由独立的上游适配器负责。"""
+"""本机 Responses 和独立搜索网关，账户认证由独立的上游适配器负责。"""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -23,7 +23,9 @@ from urllib.request import getproxies, proxy_bypass
 from .gateway_routes import AccountTarget, GatewayError, RouteStore, thread_key
 
 MAX_BODY = 32 * 1024 * 1024
-PATHS = {'/v1/responses': '/responses', '/v1/responses/compact': '/responses/compact'}
+SEARCH_PATH = '/v1/alpha/search'
+PATHS = {'/v1/responses': '/responses', '/v1/responses/compact': '/responses/compact',
+         SEARCH_PATH: '/alpha/search'}
 # HTTP 请求携带完整上下文，不向新默认账户转发旧账户的服务器亲和状态。
 REQUEST_HEADERS = {'openai-beta', 'x-codex-turn-metadata',
                    'x-codex-beta-features', 'x-codex-version', 'session_id', 'conversation_id',
@@ -138,8 +140,9 @@ class Upstream:
         try:
             outgoing = {k: v for k, v in headers.items() if k.lower() in REQUEST_HEADERS}
             outgoing.update(authorization.headers)
+            accept = 'application/json' if suffix == PATHS[SEARCH_PATH] else 'text/event-stream, application/json'
             outgoing.update({'Content-Type': 'application/json', 'Content-Length': str(len(body)),
-                             'Accept': 'text/event-stream, application/json', 'Accept-Encoding': 'identity'})
+                             'Accept': accept, 'Accept-Encoding': 'identity'})
             upstream_socket = conn.sock
             def watch_disconnect():
                 # 上游静默时也要传播取消，不能等待下一个 SSE chunk 才发现客户端离开。
@@ -309,6 +312,28 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except GatewayError as exc:
             self._error(exc)
 
+    @contextmanager
+    def _request_target(self, body):
+        if self.path == SEARCH_PATH:
+            # 独立搜索没有推理线程元数据。每次取得当前账户快照，不改会话路由。
+            account = self.server.accounts()
+            upstream, authorization = self.server.target(account)
+            if authorization.subject_id != account.subject_id:
+                raise GatewayError('upstream_identity_mismatch', '上游执行身份与当前默认账户不符', 409)
+            yield upstream, authorization
+            return
+
+        metadata = body.get('client_metadata')
+        key = thread_key(metadata.get('thread_id') if isinstance(metadata, dict) else None)
+        with self.server.routes.executing(key):
+            selected = []
+            def verify(account):
+                upstream, authorization = self.server.target(account)
+                selected.append((upstream, authorization))
+                return authorization.subject_id
+            self.server.routes.bind(body, self.server.accounts, verify, compact=self.path.endswith('/compact'))
+            yield selected[0]
+
     def do_POST(self):
         try:
             self._authorize()
@@ -332,16 +357,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raise GatewayError('incomplete_request', '模型请求未完整送达')
             encoding = self.headers.get('Content-Encoding', '').lower()
             body = decode_body(raw, encoding)
-            metadata = body.get('client_metadata') or {}
-            key = thread_key(metadata.get('thread_id') if isinstance(metadata, dict) else None)
-            with self.server.routes.executing(key):
-                selected = []
-                def verify(account):
-                    upstream, authorization = self.server.target(account)
-                    selected.append((upstream, authorization))
-                    return authorization.subject_id
-                self.server.routes.bind(body, self.server.accounts, verify, compact=self.path.endswith('/compact'))
-                upstream, authorization = selected[0]
+            with self._request_target(body) as (upstream, authorization):
                 # 压缩正文只解码一次给 HTTP 上游；其余字段、类型和协议结构原样保留。
                 forwarded = raw if encoding in ('', 'identity') else gzip.decompress(raw)
                 with upstream.request(PATHS[self.path], forwarded, dict(self.headers), authorization, self.connection) as response:
